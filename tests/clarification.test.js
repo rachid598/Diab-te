@@ -13,7 +13,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loadScript, plain } = require('./test-env');
 
-const { Estimator } = loadScript('js/estimator.js');
+const { Storage } = loadScript('js/storage.js');
+const { Estimator } = loadScript('js/estimator.js', { Storage });
 const c = Estimator.sanitizeClarification;
 
 const bonne = {
@@ -128,4 +129,78 @@ test('un repas sans question ne fabrique rien', () => {
   return estimeAvec(REPAS).then(function (r) {
     assert.equal(r.clarification, null);
   });
+});
+
+test('les doublons et les réponses génériques ne suffisent pas à former un choix', () => {
+  assert.equal(c({ ...bonne, options: ['Sucré', ' sucre ', 'Autre…', 'Je ne sais pas'] }), null);
+  const withDup = { ...bonne, options: ['Sucré', 'sucré', 'Non sucré', 'Autre'] };
+  assert.deepEqual(plain(Estimator.chooseClarification([{ clarification: withDup }], [], {}).options),
+    ['Sucré', 'Non sucré']);
+});
+
+const fruit = {
+  question: 'À gauche des raisins, quels sont ces morceaux ?',
+  options: ['Saucisse', 'Dattes', 'Pruneaux'], impactCarbsG: 18
+};
+const drink = {
+  question: 'Quel est le type de boisson ?',
+  options: ['Cola sucré', 'Cola sans sucre'], impactCarbsG: 36
+};
+const opinions = [
+  { items: [{ name: 'Saucisse' }, { name: 'Cola' }], totalCarbsG: 38, clarification: drink },
+  { items: [{ name: 'Dattes' }, { name: 'Cola' }], totalCarbsG: 38, clarification: fruit }
+];
+const gaps = [
+  { nom: 'Dattes séchées', ecart: 31, absentDe: [0] },
+  { nom: 'Cola', ecart: 29, absentDe: [] }
+];
+const photo = { imageCount: 1 };
+
+test('la question suit le plus grand écart par aliment même à totaux égaux', () => {
+  const before = JSON.stringify(opinions);
+  assert.equal(Estimator.chooseClarification(opinions, gaps, photo).question, fruit.question);
+  assert.equal(Estimator.chooseClarification(opinions, [], photo).question, drink.question);
+  assert.equal(JSON.stringify(opinions), before, 'aucune des deux estimations ne change');
+});
+
+test('préférer identifier un aliment à présupposer son identité', () => {
+  const cuisson = { ...drink, question: 'Comment les dattes sont-elles préparées ?',
+    options: ['Crues', 'Cuites'] };
+  const compare = [{ ...opinions[0], clarification: cuisson }, opinions[1]];
+  assert.equal(Estimator.chooseClarification(compare, gaps, photo).question, fruit.question);
+});
+
+test('un aliment absent d’un avis peut déclencher une question ouverte, sans identité inventée', () => {
+  const compare = [opinions[0], { ...opinions[1], clarification: null, totalCarbsG: 65 }];
+  const q = Estimator.chooseClarification(compare, gaps, photo);
+  assert.match(q.question, /Dattes séchées/);
+  assert.doesNotMatch(q.question, /Saucisse|Cola/);
+  assert.deepEqual(plain(q.options), []);
+  assert.equal(q.gapG, 31);
+  assert.equal(q.impactCarbsG, undefined, 'un écart entre colonnes ne prédit pas la correction');
+  assert.equal(Estimator.chooseClarification(compare, gaps, { ...photo, clarificationAnswered: true }), null);
+});
+
+test('ne pas inventer une question sur un simple changement de nom ou une précision déjà fournie', () => {
+  const a = { items: [{ name: 'Riz basmati' }], totalCarbsG: 40 };
+  const b = { items: [{ name: 'Riz blanc' }], totalCarbsG: 20 };
+  const g = [{ nom: 'Riz basmati', ecart: 40, absentDe: [1] }];
+  assert.equal(Estimator.chooseClarification([a, b], g, photo), null);
+  const autre = { ...b, items: [{ name: 'Semoule' }] };
+  assert.equal(Estimator.chooseClarification([a, autre], g, { ...photo, notes: 'riz cuit' }), null);
+  assert.equal(Estimator.chooseClarification([a, autre], g, { imageCount: 0 }), null);
+  assert.equal(Estimator.chooseClarification([a, { ...autre, totalCarbsG: 31 }], g, photo), null);
+  assert.equal(Estimator.chooseClarification([a, autre], [{ ...g[0], ecart: 9 }], photo), null);
+});
+
+test('photo et texte envoient la correction une fois, sans reposer la question', () => {
+  for (const imageCount of [0, 2]) {
+    const ctx = { imageCount, clarificationAnswered: true,
+      notes: 'Sous les fruits ? → Porridge aux noisettes' };
+    const prompt = Estimator.buildPrompt(ctx);
+    assert.equal(prompt.split('Porridge aux noisettes').length, 2);
+    assert.match(prompt, /"clarification" à null/);
+    assert.match(prompt, /sans doublon/);
+    assert.equal(Estimator.sanitize({ ...REPAS, clarification: bonne }, ctx).clarification, null);
+  }
 });

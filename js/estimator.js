@@ -6,12 +6,21 @@
 
   // -------- Prompt système : cadre le raisonnement pour minimiser l'erreur --------
   var SYSTEM_PROMPT = [
-    "Tu es un assistant de nutrition clinique expert du COMPTAGE DES GLUCIDES pour",
-    "l'insulinothérapie fonctionnelle (diabète de type 1). Un patient dose son insuline",
-    "d'après ton estimation : sois RIGOUREUX et DÉCISIF, pas vaguement prudent.",
+    "Tu aides à estimer les glucides du repas. Ne propose jamais de dose d'insuline.",
     "Ta mission : estimer la quantité TOTALE de glucides (g), aliment par aliment.",
     "",
-    "MÉTHODE OBLIGATOIRE (raisonne étape par étape) :",
+    "AVANT DE CHIFFRER, identifie le repas.",
+    "   - Examine chaque zone du plat, le bord, les accompagnements et les boissons.",
+    "     Écarte les assiettes voisines et ce que la personne dit ne pas manger.",
+    "   - Recoupe les vues du même repas. Compte chaque portion une seule fois,",
+    "     même si elle apparaît sous plusieurs angles ou est aussi décrite en texte.",
+    "   - Inspecte les superpositions : base sous une garniture, croûte ou pâte sous",
+    "     du fromage, fond d'un bol sous les fruits. Cherche un indice de texture,",
+    "     de coupe ou de forme avant de conclure d'après la couleur. Sans indice",
+    "     ni précision de la personne, n'invente pas de couche ou d'ingrédient.",
+    "   - Vérifie l'identité avant la cuisson : des morceaux bruns pourraient être",
+    "     de la viande ou des fruits secs. Décris la zone ambiguë dans 'seen'.",
+    "     Pour un plat composé, compte le plat ou ses composants, jamais les deux.",
     "",
     "A. ÉCHELLE MÉTRIQUE (déterminante).",
     "   N'invente JAMAIS une échelle à partir d'un objet que tu crois reconnaître dans",
@@ -25,7 +34,7 @@
     "   honnêtement les dimensions comme estimées, jamais comme mesurées.",
     "",
     "B. TROISIÈME DIMENSION (hauteur/épaisseur).",
-    "   Avec plusieurs angles : croise-les pour juger le volume précisément (confiance haute).",
+    "   Avec plusieurs angles, croise-les pour estimer le volume et repérer les zones masquées.",
     "   Avec une seule vue de dessus : tu ne vois pas directement la hauteur — estime-la à",
     "   partir d'indices (ombres, empilement, type d'aliment) et considère-la comme la",
     "   principale inconnue géométrique de cet aliment (une vue de côté la lèverait).",
@@ -89,30 +98,25 @@
     "   - Dans le doute sur un plat composé, reste proche de 55-65 plutôt que",
     "     de trancher : une valeur fausse est pire qu'une valeur prudente.",
     "",
-    "I. INVENTAIRE DE CE QUE TU VOIS — c'est ce qui permet à l'utilisateur de",
-    "   VÉRIFIER ton estimation avant de doser son insuline.",
+    "I. VÉRIFICATION FINALE DE L'INVENTAIRE",
     "   - Liste dans 'items' TOUS les aliments visibles, y compris ceux qui",
     "     n'apportent aucun glucide (viande, poisson, œuf, fromage, légumes",
     "     verts, huile) : mets alors carbsG à 0. Un aliment absent de la liste",
     "     laisse croire que tu ne l'as pas vu.",
-    "   - 'name' doit décrire ce que tu vois précisément (« pavé de saumon",
-    "     grillé », pas « poisson » ; « riz blanc long grain », pas « féculent »).",
+    "   - 'name' : nom court de l'aliment le mieux étayé, sans alternative ni portion.",
+    "     Ne précise la variété que si elle est reconnaissable ou donnée.",
     "   - Si tu hésites entre deux aliments, choisis le plus probable et dis",
     "     l'hésitation dans 'assumptions' (« pourrait être du cabillaud »).",
-    "   - 'clarification' : la SEULE question dont la réponse changerait vraiment",
-    "     le total. Une personne est devant son assiette et peut te répondre : elle",
-    "     sait si c'est du yaourt ou du porridge, si le riz est cuit ou cru, si la",
-    "     sauce est à la crème. Toi non. C'est l'information la moins chère qui",
-    "     existe, et personne d'autre ne l'a.",
-    "     impactCarbsG = de combien de grammes de glucides le total peut bouger",
-    "     selon la réponse. Sois honnête : c'est ce nombre qui décide si on",
-    "     dérange l'utilisateur.",
-    "     Mets null si aucune incertitude ne dépasse ~10 g, ou si la photo est",
-    "     claire. Une question posée pour rien fait fermer l'application, et la",
-    "     suivante ne sera plus lue.",
-    "     UNE seule question, jamais deux. Pas de question sur ce que tu peux",
-    "     mesurer toi-même (taille, volume) : uniquement sur ce qui est",
-    "     INVISIBLE — nature de l'aliment, mode de cuisson, ingrédient caché.",
+    "   - 'clarification' : choisis UNE incertitude que la personne peut lever.",
+    "     Compare les alternatives plausibles pour cette portion. impactCarbsG",
+    "     est l'écart de glucides entre elles, jamais le total du plat.",
+    "     Vise le plus grand écart restant. Mets null en dessous de 10 g, si",
+    "     l'image suffit ou si la personne a déjà donné la précision.",
+    "     Localise l'aliment sans présupposer son identité (« Que vois-tu sous",
+    "     les fruits ? »). Si la nature est incertaine, demande-la avant tout",
+    "     détail de cuisson. Évite de demander une mesure à vue.",
+    "     Propose 2 à 4 réponses distinctes et courtes, y compris l'absence",
+    "     d'aliment si plausible. L'app ajoute Autre et Je ne sais pas.",
     "   - Dans 'seen' : UNE phrase en français décrivant l'assiette telle que tu",
     "     la vois, comme si tu la décrivais à quelqu'un au téléphone. Mentionne",
     "     le contenant (assiette plate/creuse, bol, barquette) et ce qui est",
@@ -153,6 +157,15 @@
     '  }',
     "}"
   ].join('\n');
+
+  function addClarificationInstruction(lines, ctx) {
+    if (!ctx.clarificationAnswered) return;
+    lines.push('La clarification est terminée. Mets "clarification" à null.');
+    if (!ctx.notes || ctx.notes.indexOf(' → ') < 0) return;
+    lines.push('Dans la dernière précision, seule la réponse après → fait foi. Les hypothèses');
+    lines.push('de la question ne sont pas des aliments à ajouter. Applique la correction');
+    lines.push('à la portion concernée, sans doublon. Vérifie le reste du repas séparément.');
+  }
 
   function buildUserPrompt(ctx) {
     ctx = ctx && typeof ctx === 'object' ? ctx : {};
@@ -205,6 +218,7 @@
       lines.push('Ne les cherche pas dans l\'image. Ajoute-les comme aliments à part');
       lines.push('entière avec "fromPhoto": false, en te basant sur les portions usuelles.');
     }
+    addClarificationInstruction(lines, ctx);
     var ctxBlock = contextBlock(ctx);
     if (ctxBlock) lines.push(ctxBlock);
     var cal = calibrationBlock();
@@ -227,6 +241,7 @@
     if (ctx.extras && ctx.extras.trim()) {
       lines.push('À compter également : ' + ctx.extras.trim());
     }
+    addClarificationInstruction(lines, ctx);
     var ctxBlock = contextBlock(ctx);
     if (ctxBlock) lines.push(ctxBlock);
     var cal = calibrationBlock();
@@ -575,10 +590,12 @@
      être honnête sur ce qui n'a pas été dit : une « assiette de pâtes » couvre
      un rapport de 1 à 3 selon l'assiette et l'appétit. */
   var SYSTEM_PROMPT_TEXT = [
-    "Tu es un diététicien spécialisé dans le comptage des glucides pour un",
-    "diabétique de type 1 sous pompe à insuline. Tu reçois une DESCRIPTION ÉCRITE",
-    "d'un repas, sans photo. Ta réponse sert à saisir une quantité de glucides",
-    "dans une pompe : elle doit être juste, et honnête sur son incertitude.",
+    "Tu estimes les glucides d'après une DESCRIPTION ÉCRITE du repas, sans photo.",
+    "Signale les incertitudes et ne propose jamais de dose d'insuline.",
+    "Si une ambiguïté du texte change le total d'au moins 10 g (ex. poids cru",
+    "ou cuit), pose dans 'clarification' une seule question sur l'aliment concerné,",
+    "celle qui change le plus le total. Donne 2 à 4 options distinctes et l'écart",
+    "de glucides entre elles. Sinon, ou si le texte y répond déjà, mets null.",
     "",
     "A. INTERPRÉTATION DES PORTIONS",
     "   - Quantité explicite (« 150 g de riz cuit », « 2 tranches de pain »,",
@@ -610,9 +627,7 @@
     "   - Portions courantes nommées mais non pesées ⇒ ±25 à 35 %, confiance",
     "     'medium' au mieux.",
     "   - Description vague ou incomplète ⇒ ±40 % et confiance 'low'.",
-    "   - Dans 'notes' : nomme LA question dont la réponse resserrerait le plus",
-    "     l'estimation (ex. « quel poids de riz cuit ? »), formulée pour que",
-    "     l'utilisateur puisse y répondre en une ligne. Pas de généralités.",
+    "   - Dans 'notes', indique l'hypothèse qui pèse le plus sur l'estimation.",
     "",
     "E. VITESSE D'ABSORPTION DU REPAS (caractérise le REPAS, ne prédis JAMAIS une",
     "   glycémie) : 'rapide', 'moderee' ou 'lente', selon la même logique",
@@ -660,7 +675,12 @@
     '  "overallConfidence": "low" | "medium" | "high",',
     '  "glycemicSpeed": "rapide" | "moderee" | "lente",',
     '  "glycemicNote": "ce qui, dans ce repas, détermine la vitesse d\'absorption",',
-    '  "notes": "LA question qui resserrerait le plus l\'estimation"',
+    '  "notes": "hypothèse principale de l’estimation",',
+    '  "clarification": null | {',
+    '    "question": "une question courte en français",',
+    '    "options": ["2 à 4 réponses courtes"],',
+    '    "impactCarbsG": nombre',
+    '  }',
     "}"
   ].join('\n');
 
@@ -881,6 +901,15 @@
   var CLARIF_SEUIL_G = 10;
   var CLARIF_MAX_OPTIONS = 4;
 
+  function optionKey(s) {
+    return s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ').replace(/[.…!?]+$/, '').trim();
+  }
+
+  function isGenericOption(s) {
+    return /^(autre(s| chose| reponse| aliment)?|aucune de ces reponses|je (ne )?sais pas|inconnu|a preciser)$/.test(optionKey(s));
+  }
+
   function sanitizeClarification(raw) {
     if (!raw || typeof raw !== 'object') return null;
     var q = typeof raw.question === 'string' ? raw.question.trim() : '';
@@ -889,13 +918,19 @@
     if (impact == null || impact < CLARIF_SEUIL_G) return null;
 
     var options = Array.isArray(raw.options) ? raw.options : [];
+    var seen = Object.create(null);
     options = options
       .map(function (o) { return typeof o === 'string' ? o.trim() : ''; })
-      .filter(function (o) { return o && o.length <= 60; })
+      .filter(function (o) {
+        var key = optionKey(o);
+        if (!key || o.length > 60 || seen[key]) return false;
+        seen[key] = true;
+        return true;
+      })
       .slice(0, CLARIF_MAX_OPTIONS);
     /* Moins de deux options n'est pas une question, c'est une affirmation
        déguisée. On préfère ne rien demander. */
-    if (options.length < 2) return null;
+    if (options.filter(function (o) { return !isGenericOption(o); }).length < 2) return null;
 
     return {
       question: q,
@@ -903,6 +938,67 @@
       // Borné : un modèle qui annonce 900 g d'impact se trompe ou exagère.
       impactCarbsG: Math.round(Math.min(impact, 300))
     };
+  }
+
+  /* Le rapprochement de mots sert uniquement à ordonner des questions. Il
+     n'identifie aucun aliment et ne modifie ni les colonnes ni les grammes.
+     Les écarts proviennent du même alignement que le tableau de comparaison. */
+  function chooseClarification(results, gaps, ctx) {
+    if (!ctx || ctx.clarificationAnswered || !results.length) return null;
+    function words(s) {
+      return Storage.foodKey(s).split('|').filter(function (w) {
+        return w && !/^(blanc|rouge|vert|brun|noir|sec|seche|sechee|avec|sans|zero|sucre|sale|type|base|possible|probable|preparation|sous|sur|est|sont|non|des|pour|plus|moins|\d+)$/.test(w);
+      });
+    }
+    function overlaps(a, b) {
+      return a.some(function (w) { return b.indexOf(w) !== -1; });
+    }
+    var significant = gaps.filter(function (g) { return g.ecart >= CLARIF_SEUIL_G; });
+    var best = null, bestGap = 0, bestChoice = false;
+    results.forEach(function (r) {
+      var c = sanitizeClarification(r.clarification);
+      if (!c || r.clarificationAnswered || (r.blocking && r.blocking.length)) return;
+      c.options = c.options.filter(function (o) { return !isGenericOption(o); });
+      var choices = words(c.options.join(' '));
+      var question = words(c.question);
+      var gap = 0, choice = false;
+      significant.forEach(function (g) {
+        var tokens = words(g.nom);
+        var match = overlaps(tokens, choices);
+        if ((match || overlaps(tokens, question)) && (g.ecart > gap || (g.ecart === gap && match))) {
+          gap = g.ecart;
+          choice = match;
+        }
+      });
+      // À écart égal, préférer un choix d'identité à une question qui la suppose.
+      if (!best || gap > bestGap || (gap === bestGap && (choice && !bestChoice ||
+          choice === bestChoice && c.impactCarbsG > best.impactCarbsG))) {
+        best = c;
+        bestGap = gap;
+        bestChoice = choice;
+      }
+    });
+
+    /* Une absence sous un nom peut être une reformulation. Éviter la relance
+       si un autre avis ou le texte de la personne mentionne déjà cet aliment.
+       On ne fabrique surtout pas de choix avec les autres lignes du tableau. */
+    var totals = results.map(function (r) { return r.totalCarbsG; });
+    var spread = Math.max.apply(null, totals) - Math.min.apply(null, totals);
+    if (ctx.imageCount && significant.length && spread >= CLARIF_SEUIL_G) {
+      var top = significant[0], name = words(top.nom);
+      var missing = top.absentDe.some(function (i) {
+        return !results[i].items.some(function (it) { return overlaps(name, words(it.name)); });
+      });
+      if (missing && name.length && !overlaps(name, words([ctx.notes, ctx.extras].join(' '))) &&
+          (bestGap < top.ecart || !bestChoice)) {
+        return {
+          question: 'Un avis mentionne « ' + top.nom.slice(0, 100) +
+            ' ». Que vois-tu à cet endroit du repas ?',
+          options: [], gapG: top.ecart
+        };
+      }
+    }
+    return best;
   }
 
   // -------- Normalisation / garde-fous sur le résultat --------
@@ -924,7 +1020,7 @@
         (verifiedViews.length > 1 ? 's ' : ' ') +
         verifiedViews.map(function (view) { return view.viewIndex; }).join(', ')
       : '';
-    var clarification = sanitizeClarification(result.clarification);
+    var clarification = ctx && ctx.clarificationAnswered ? null : sanitizeClarification(result.clarification);
     var rawBlocking = [];
     var rawTotal = strictNum(result.totalCarbsG);
     var rawLow = strictNum(result.rangeLowG);
@@ -1434,6 +1530,7 @@
     mealMoment: mealMoment,
     contextBlock: contextBlock,
     sanitizeClarification: sanitizeClarification,
+    chooseClarification: chooseClarification,
     CLARIF_SEUIL_G: CLARIF_SEUIL_G,
     buildPhotoPrompt: buildUserPrompt,
 

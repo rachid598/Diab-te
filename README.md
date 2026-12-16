@@ -130,8 +130,13 @@ signalée honnêtement plutôt que de tenter un appel qui échouerait de toute f
 
 ## Comment la précision est obtenue
 
-La difficulté n'est pas de reconnaître l'aliment, c'est d'**estimer la portion**. La méthode
-est imposée au modèle comme consigne :
+Il faut à la fois **identifier les aliments** et **estimer les portions**. Depuis la v94,
+les consignes demandent d’inspecter les bords, les accompagnements et les couches
+partiellement masquées, puis de recouper les angles pour éviter les doublons. Sous des
+fruits, par exemple, une base claire peut être du yaourt ou du porridge. Sans indice
+visible ni précision de ta part, le modèle doit éviter d’inventer une couche.
+
+Pour estimer les portions, le modèle reçoit les consignes suivantes.
 
 1. **N'accepter que l'échelle native de la carte vérifiée pour la vue concernée** ; une carte
    simplement visible n'est pas une mesure. Sans preuve native, annoncer que la portion reste
@@ -142,6 +147,25 @@ est imposée au modèle comme consigne :
 5. **Resserrer l'incertitude** au maximum honnête, sans la gonfler « par sécurité ».
 
 ### Les garde-fous
+
+**Une question pour le repas (v94).** Une question de l’IA doit proposer au moins
+deux réponses distinctes et annoncer un écart possible d’au moins 10 g de glucides.
+En comparaison, l’app privilégie la question liée au plus grand écart par aliment,
+même si les totaux se ressemblent. Elle cherche des mots communs entre les noms,
+les questions et les options. Ce rapprochement ne modifie aucun aliment ni aucun total.
+
+Sur photo, si une ligne semble absente d’un avis et que les totaux divergent aussi
+d’au moins 10 g, l’app peut poser une question ouverte sur cette ligne. Une différence
+de nom ne prouve pas un oubli. L’écart entre avis et l’impact estimé par l’IA sont
+affichés avec des libellés différents.
+
+Choisis une réponse ou écris **Autre réponse**. Même sans question, ouvre
+**Un aliment oublié ou mal reconnu ?** pour préciser le repas. Envoyer la réponse
+relance l’analyse du repas d’origine selon les réglages actuels et peut entraîner
+des frais. **Je ne sais pas** garde les avis sans appel. Si aucun résultat de
+la relance n’est exploitable, le brouillon précédent reste disponible. Vérifie le
+nouveau détail avant de confirmer. L’effet des nouvelles consignes sur l’erreur
+en grammes reste à mesurer sur des repas pesés.
 
 **Confiance par aliment.** « Confiance IA élevée » et « Confiance IA moyenne »
 indiquent ce que le modèle déclare. « À vérifier » signale une confiance faible

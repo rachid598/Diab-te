@@ -3,7 +3,7 @@
   'use strict';
 
   var $ = function (id) { return document.getElementById(id); };
-  var APP_VERSION = '93'; // à garder synchro avec la version du service worker
+  var APP_VERSION = '94'; // à garder synchro avec la version du service worker
 
   /* Build natif MINIMAL exigé par ce bundle web.
      Le contenu web se met à jour par OTA, le code Java non : un APK ancien
@@ -40,11 +40,8 @@
      pas pour autant le choix de l'utilisateur. */
   var currentChoiceRequired = false;
   var lastEstimateContext = null;
-  /* Vrai dès qu'une question de clarification a reçu une réponse pour CE repas.
-     Sans ce drapeau, un modèle qui repose la même question après la relance
-     ferait tourner en boucle — et chaque tour est un appel facturé. Remis à
-     zéro par une nouvelle photo ou un nouveau repas, pas par la relance. */
-  var clarificationRepondue = false;
+  // La réponse affichée appartient à ce résultat, indépendamment de la saisie suivante.
+  var clarificationRecap = '';
   var lastVerification = null;
   var estimateGeneration = 0;
   var estimateBusy = false;
@@ -540,7 +537,6 @@
   }
 
   function addFiles(files) {
-    clarificationRepondue = false;
     var arr = Array.prototype.slice.call(files);
     var imgs = arr.filter(function (f) { return /^image\//.test(f.type); });
     var vids = arr.filter(function (f) { return /^video\//.test(f.type); });
@@ -916,7 +912,6 @@
       e.target.value = '';
     });
     $('clear-photos').addEventListener('click', function () {
-      clarificationRepondue = false;
       images = [];
       lastDepthShown = null;
       renderDepthResult(null);
@@ -973,9 +968,7 @@
        les autres appels viennent d'une nouvelle intention utilisateur et
        doivent pouvoir poser leur propre question, même dans la même session. */
     var preserveClarification = !!(options && options.preserveClarification === true);
-    if (!preserveClarification) clarificationRepondue = false;
-    var preservedHistoryDate = preserveClarification ? currentHistoryDate : null;
-    var preservedHistoryPhotoStarted = preserveClarification && currentHistoryPhotoStarted;
+    if (preserveClarification && !canClarify()) return;
     estimateBusy = true;
     var runGeneration = ++estimateGeneration;
     var status = $('analyze-status');
@@ -983,30 +976,13 @@
     resultsEl.hidden = true;
     status.hidden = false;
     updateEstimateBtn();
-    /* La clarification corrige le brouillon existant ; elle ne crée pas un
-       deuxième repas avec l'ancien chiffre encore confirmable dans l'historique. */
-    currentHistoryDate = preservedHistoryDate;
-    currentHistoryConfirmed = false;
-    currentHistoryPhotoStarted = preservedHistoryPhotoStarted;
-    currentChoiceRequired = false;
-    currentDominantConfirmed = false;
-    resumedPhotoDraft = false;
-    lastVerification = null;
-
-    // En mode description, les photos éventuelles ne sont pas envoyées.
-    var textOnly = inputMode === 'texte';
-    /* Snapshot de la sélection : l'utilisateur peut modifier ses photos pendant
-       l'attente, mais le résultat doit rester attaché à ce qui a été envoyé. */
-    var sent = textOnly ? [] : images.slice();
-    lastEstimateImages = sent.slice();
-    var previousContext = preserveClarification && lastEstimateContext
-      ? lastEstimateContext : null;
-    var previousMealAt = previousContext && typeof previousContext.mealAt === 'number' &&
-      isFinite(previousContext.mealAt) ? previousContext.mealAt : null;
-    var previousVenue = previousContext && /^(maison|restaurant|cantine)$/.test(
-      previousContext.venue || '') ? previousContext.venue : '';
-    var referenceMode = textOnly ? 'none' : selectedReferenceMode();
-    var ctx = {
+    // L'écran de saisie peut déjà décrire un autre repas. N'en relire aucun
+    // champ lors d'une réponse, même si la personne a changé de mode.
+    var textOnly = preserveClarification ? !lastEstimateContext.imageCount : inputMode === 'texte';
+    var sent = textOnly ? [] : (preserveClarification ? lastEstimateImages : images).slice();
+    var referenceMode = preserveClarification ? lastEstimateContext.referenceMode :
+      (textOnly ? 'none' : selectedReferenceMode());
+    var ctx = preserveClarification ? safePendingContext(lastEstimateContext, sent.length) : {
       referenceMode: referenceMode,
       notes: $('user-notes').value,
       extras: extrasText(),       // dessert / boisson, absents de la photo
@@ -1015,11 +991,39 @@
       /* Contexte du repas. mealAt est figé ICI, à l'envoi : si l'estimation est
          mise en file d'attente et rejouée à 2 h du matin, elle doit rester le
          dîner qu'elle était, pas devenir une collation. */
-      mealAt: previousMealAt || Date.now(),
-      venue: previousContext ? previousVenue : (settings.venue || ''),
-      clarificationAnswered: preserveClarification && clarificationRepondue
+      mealAt: Date.now(),
+      venue: settings.venue || '',
+      clarificationAnswered: false
     };
-    lastEstimateContext = safePendingContext(ctx, sent.length);
+    if (preserveClarification) {
+      ctx.notes = options.notes;
+      ctx.clarificationAnswered = true;
+    }
+
+    // Seule une réponse exploitable remplace le brouillon. Une panne laisse
+    // la comparaison, le texte saisi et les boutons de choix intacts.
+    var acceptRun = function () {
+      if (!preserveClarification) {
+        currentHistoryDate = null;
+        currentHistoryPhotoStarted = false;
+      }
+      currentHistoryConfirmed = false;
+      currentChoiceRequired = false;
+      currentDominantConfirmed = false;
+      resumedPhotoDraft = false;
+      lastVerification = null;
+      lastEstimateImages = sent.slice();
+      lastEstimateContext = safePendingContext(ctx, sent.length);
+      clarificationRecap = preserveClarification ? options.answer : '';
+    };
+    var failRun = function (err) {
+      status.hidden = true;
+      if (!preserveClarification) { offerQueue(err, ctx, sent); return; }
+      resultsEl.hidden = false;
+      var msg = resultsEl.querySelector('.clarif-error');
+      if (msg) msg.textContent = 'Précision non appliquée. Les avis précédents sont conservés. ' +
+        (err.message || 'Réessaie.');
+    };
 
     var isCurrentRun = function () { return runGeneration === estimateGeneration; };
     var finishRun = function () {
@@ -1047,9 +1051,8 @@
           });
       };
       var mdl = settings.models || {};
-      lastCompareRun = [settings.provider + '|' + (mdl[settings.provider] || ''),
+      var compareRun = [settings.provider + '|' + (mdl[settings.provider] || ''),
                         cmp + '|' + (mdl[cmp] || '')];
-      lastRunProvider = null; lastRunModel = null;
       Promise.all([wrap(settings.provider), wrap(cmp)]).then(function (pair) {
         if (!isCurrentRun()) return;
         status.hidden = true;
@@ -1060,13 +1063,22 @@
           var network = [a, b].filter(function (x) {
             return x.cause && Queue.isNetworkError(x.cause);
           })[0];
-          offerQueue((network && network.cause) || a.cause || b.cause ||
-            new Error(a.error || b.error || 'Analyse impossible.'), ctx, sent);
+          failRun((network && network.cause) || a.cause || b.cause ||
+            new Error(a.error || b.error || 'Analyse impossible.'));
           return;
         }
+        if (preserveClarification && !pair.some(function (x) {
+          return x.ok && !(x.result.blocking && x.result.blocking.length);
+        })) {
+          failRun(new Error('Aucun nouvel avis exploitable.'));
+          return;
+        }
+        acceptRun();
+        lastCompareRun = compareRun;
+        lastRunProvider = null; lastRunModel = null;
         renderCompare([a, b]);
       }).catch(function (e) {
-        if (isCurrentRun()) offerQueue(e, ctx, sent);
+        if (isCurrentRun()) failRun(e);
       }).then(finishRun);
       return;
     }
@@ -1079,24 +1091,30 @@
        arrive après et complète l'affichage. Son échec est sans conséquence. */
     var verify = startVerification(sent, ctx);
 
-    lastCompare = null;
-    lastComparisonArchive = null;
-    oublierEnCours();
-    lastCompareRun = null;
-    lastRunProvider = settings.provider;
-    lastRunModel = (settings.models || {})[settings.provider] || null;
+    var provider = settings.provider;
+    var model = (settings.models || {})[provider] || null;
     Promise.resolve().then(function () {
       return estimateWithFallback(sent, ctx, status);
     }).then(function (result) {
       if (!isCurrentRun()) return;
+      if (preserveClarification && result.blocking && result.blocking.length) {
+        failRun(new Error('Le nouveau résultat est incohérent.'));
+        return;
+      }
+      acceptRun();
+      lastCompare = null;
+      lastComparisonArchive = null;
+      oublierEnCours();
+      lastCompareRun = null;
+      lastRunProvider = result.fallbackTo || provider;
+      lastRunModel = result.fallbackTo ? (settings.models || {})[result.fallbackTo] || null : model;
       lastResult = result;
       status.hidden = true;
-      renderResults(result);
+      renderResults(result, false, !!verify);
       attachVerification(verify, runGeneration);
     }).catch(function (e) {
       if (!isCurrentRun()) return;
-      status.hidden = true;
-      offerQueue(e, ctx, sent);
+      failRun(e);
     }).then(finishRun);
   }
 
@@ -1139,8 +1157,6 @@
         .then(function (r) {
           r.fallbackFrom = primaire;
           r.fallbackTo = secours;
-          lastRunProvider = secours;
-          lastRunModel = (settings.models || {})[secours] || null;
           return r;
         })
         .catch(function () { throw err; });
@@ -1469,7 +1485,7 @@
     currentHistoryPhotoStarted = true;
     currentDominantConfirmed = false;
     lastEstimateContext = ctx;
-    clarificationRepondue = ctx.clarificationAnswered === true;
+    clarificationRecap = '';
     images = [];
     lastEstimateImages = [];
     resumedPhotoDraft = ctx.imageCount > 0;
@@ -1563,6 +1579,7 @@
     }
 
     var ok = avis.filter(function (x) { return x.ok; });
+    var gaps = ok.length > 1 ? ecartsParAliment(ok) : [];
     var totaux = ok.map(function (x) { return x.result.totalCarbsG; });
     var duplicateModel = Estimator.sameUnderlyingModel(ok.map(function (x) {
       return x.result.model;
@@ -1603,12 +1620,12 @@
           (avis.length > 2
             ? 'regarde le détail par aliment pour comprendre lequel se trompe.'
             : 'demande le troisième avis ci-dessous, ou compare le détail par aliment.') +
-          detailEcartsHtml(ecartsParAliment(ok), ok, nomDe) + '</div>';
+          detailEcartsHtml(gaps, ok, nomDe) + '</div>';
       } else if (!memeContenu) {
         html += '<div class="cmp-warn">🔎 <strong>' +
           (diff < 5 ? 'Totaux proches, calculs différents.' : 'Aliments ou quantités à vérifier.') +
           '</strong> Les écarts peuvent se compenser. Vérifie les noms et les portions avant de choisir.' +
-          detailEcartsHtml(ecartsParAliment(ok), ok, nomDe) + '</div>';
+          detailEcartsHtml(gaps, ok, nomDe) + '</div>';
       }
     }
 
@@ -1620,6 +1637,7 @@
       .sort(function (a, b) { return b.totalCarbsG - a.totalCarbsG; })[0];
     if (horsDomaine) html += horsDomaineHtml(horsDomaine);
 
+    if (!reviewOnly) html += '<div id="clarification-slot"></div>';
     if (avis.length > 2) {
       html += '<p class="cmp-scrollhint">↔ Fais glisser le tableau pour voir chaque modèle.</p>';
     }
@@ -1707,6 +1725,7 @@
         : lastVerification;
       autoSaveCurrentResult();
       sauverEnCours(avis);
+      showClarification(ok.map(function (x) { return x.result; }), gaps);
     }
 
     el.querySelectorAll('.cmp-use').forEach(function (btn) {
@@ -1996,80 +2015,88 @@
     return (r && typeof r.mergedTotalCarbsG === 'number') ? r.mergedTotalCarbsG : (r ? r.totalCarbsG : 0);
   }
 
-  /* ---------- La question qui vaut plus qu'un second modèle ----------
-     Le modèle mesure ce qu'il voit. Il ne peut pas distinguer un yaourt d'un
-     porridge sous des fruits rouges : la photo est identique, l'écart dépasse
-     20 g de glucides. Toi, tu le sais sans réfléchir. C'est l'information la
-     moins chère du système, et aucun second avis à 0,02 $ ne peut la remplacer.
-
-     Elle n'apparaît que si le modèle chiffre lui-même l'enjeu au-dessus de 10 g
-     (filtré et reborné dans estimator.js). Une question posée pour rien fait
-     fermer l'application, et la suivante — celle qui aurait servi — ne sera plus
-     lue. C'est aussi pour ça qu'il n'y en a jamais deux.
-
-     Elle n'est proposée que si la relance est réellement possible : après une
-     reprise depuis l'historique les photos ne sont plus en mémoire, et un bouton
-     qui ne peut pas tenir sa promesse est pire que pas de bouton. */
-  function clarificationPossible(r) {
-    if (!r || !r.clarification || r.clarificationAnswered) return false;
-    return inputMode === 'texte' ? true : images.length > 0;
+  // Une seule question par repas, avant le choix éventuel d'une colonne.
+  function canClarify() {
+    var ctx = lastEstimateContext;
+    if (!ctx || ctx.clarificationAnswered || currentHistoryConfirmed) return false;
+    return ctx.imageCount ? lastEstimateImages.length === ctx.imageCount
+      : !!(ctx.notes || ctx.extras);
   }
 
-  function clarificationHtml(r) {
-    if (!clarificationPossible(r)) return '';
-    var c = r.clarification;
-    var opts = c.options.map(function (o, i) {
-      return '<button class="btn btn-secondary clarif-opt" data-clarif="' + i + '">' +
-             escapeHtml(o) + '</button>';
-    }).join('');
-    return '<div class="card clarif-card">' +
-      '<h2>❓ Une précision changerait le résultat</h2>' +
-      '<p class="clarif-q">' + escapeHtml(c.question) + '</p>' +
-      '<p class="hint tiny">Enjeu estimé : environ <strong>' + c.impactCarbsG +
-      ' g</strong> de glucides. Ta réponse relance l\'analyse avec cette information.</p>' +
-      '<div class="btn-row clarif-opts">' + opts + '</div>' +
-      '<button class="btn btn-ghost clarif-skip">Je ne sais pas — garder l\'estimation</button>' +
-      '</div>';
-  }
-
-  function bindClarification(r) {
-    if (!clarificationPossible(r)) return;
-    var c = r.clarification;
-    var el = $('results');
-
-    el.querySelectorAll('.clarif-opt').forEach(function (b) {
-      b.addEventListener('click', function () {
-        var reponse = c.options[parseInt(b.getAttribute('data-clarif'), 10)];
-        if (!reponse) return;
-        /* La réponse rejoint la description : c'est déjà le canal des
-           « précisions de l'utilisateur (fiables, à intégrer) » du prompt, donc
-           rien de nouveau à apprendre au modèle. */
-        var champ = $('user-notes');
-        var avant = (champ.value || '').trim();
-        champ.value = (avant ? avant + '\n' : '') + c.question + ' → ' + reponse;
-        updateInputSummaries();
-        updateEstimateBtn();
-        /* Marqué AVANT la relance : sans ça, un modèle qui repose la même
-           question à chaque tour ferait tourner l'utilisateur en boucle, et
-           chaque tour est un appel facturé. */
-        if (lastEstimateContext) lastEstimateContext.clarificationAnswered = true;
-        clarificationRepondue = true;
-        runEstimate({ preserveClarification: true });
-      });
-    });
-
-    var skip = el.querySelector('.clarif-skip');
-    if (skip) {
-      skip.addEventListener('click', function () {
-        r.clarificationAnswered = true;
-        renderResults(r, true);
-      });
+  function showClarification(results, gaps) {
+    var slot = $('clarification-slot');
+    if (!slot || !results.length) return;
+    if (clarificationRecap) {
+      slot.innerHTML = '<p class="clarif-recap">Précision envoyée à l’IA · <strong>' +
+        escapeHtml(clarificationRecap) + '</strong><br>Vérifie le nouveau détail par aliment.</p>';
+      return;
     }
+    if (!canClarify() || results.some(function (r) {
+      return r.humanEdited || r.editedTotal || (r.blocking && r.blocking.length);
+    })) return;
+
+    var c = Estimator.chooseClarification(results, gaps || [], lastEstimateContext);
+    var opts = c ? c.options.map(function (o, i) {
+      return '<button type="button" class="btn btn-secondary clarif-opt" data-clarif="' + i + '">' +
+        escapeHtml(o) + '</button>';
+    }).join('') : '';
+    var notice = '<p class="hint clarif-notice">Répondre renvoie ' +
+      (lastEstimateContext.imageCount ? 'les photos' : 'le texte') +
+      ' du repas aux IA configurées. La relance peut être payante.</p>';
+    var field = '<label>Ta précision<textarea class="input clarif-input" rows="2" maxlength="240" ' +
+      'placeholder="Indique l’aliment et, si tu la connais, la quantité."></textarea></label>' +
+      '<button type="button" class="btn btn-primary clarif-send" disabled>Relancer avec ma précision</button>';
+    var open = '<details class="clarif-other"><summary>' +
+      (c ? 'Autre réponse' : 'Un aliment oublié ou mal reconnu ?') + '</summary>' +
+      (c ? '' : notice) + field + '</details>';
+    if (c) {
+      var reason = c.gapG
+        ? 'Écart entre les avis sous ce nom · ' + c.gapG + ' g de glucides'
+        : 'Écart possible estimé par l’IA · ' + c.impactCarbsG + ' g de glucides';
+      slot.innerHTML = '<div class="card clarif-card">' +
+        '<h2>Une précision utile</h2><p class="clarif-q">' + escapeHtml(c.question) + '</p>' +
+        '<p class="clarif-reason">' + reason + '</p>' + notice +
+        (opts ? '<div class="btn-row clarif-opts">' + opts + '</div>' + open : field) +
+        '<button type="button" class="btn btn-ghost clarif-skip">Je ne sais pas · garder ' +
+        (lastCompare ? 'les avis' : 'l’estimation') + '</button></div>';
+    } else {
+      slot.innerHTML = open;
+    }
+    slot.insertAdjacentHTML('beforeend', '<p class="clarif-error" role="alert"></p>');
+
+    function respond(answer) {
+      if (estimateBusy || !slot.isConnected || !canClarify()) return;
+      var clean = answer.trim().replace(/\s+/g, ' ');
+      if (!clean || clean.length > 240) return;
+      var notes = lastEstimateContext.notes;
+      var question = c ? c.question : 'Correction du repas';
+      notes = (notes ? notes + '\n' : '') + question + ' → ' + clean;
+      if (notes.length > 4000) {
+        slot.querySelector('.clarif-error').textContent =
+          'Description trop longue. Raccourcis-la et lance une nouvelle analyse.';
+        return;
+      }
+      runEstimate({ preserveClarification: true, notes: notes, answer: clean });
+    }
+
+    var input = slot.querySelector('.clarif-input');
+    var send = slot.querySelector('.clarif-send');
+    input.addEventListener('input', function () { send.disabled = !input.value.trim(); });
+    send.addEventListener('click', function () { respond(input.value); });
+    slot.querySelectorAll('.clarif-opt').forEach(function (b) {
+      b.addEventListener('click', function () { respond(c.options[Number(b.dataset.clarif)]); });
+    });
+    var skip = slot.querySelector('.clarif-skip');
+    if (skip) skip.addEventListener('click', function () {
+      if (estimateBusy || !slot.isConnected) return;
+      lastEstimateContext.clarificationAnswered = true;
+      slot.innerHTML = '';
+      autoSaveCurrentResult();
+      if (lastCompare) sauverEnCours(lastCompare);
+    });
   }
 
-  function renderResults(r, keepPosition) {
-    // Un seul point d'application : direct, comparaison et reprise passent tous ici.
-    if (clarificationRepondue) r.clarificationAnswered = true;
+  function renderResults(r, keepPosition, waitForVerification) {
     var el = $('results');
     var total = shownTotal(r);
     var parts = partsFrom(total);
@@ -2089,7 +2116,7 @@
         ' — un autre modèle, donc un autre chiffre que celui qu\'aurait donné ton réglage habituel.</span>' +
         '</div>';
     }
-    html += clarificationHtml(r);
+    if (!bloque) html += '<div id="clarification-slot"></div>';
     if (bloque) {
       /* Résultat retiré, pas seulement signalé. Une incohérence de ce niveau
          veut dire que le nombre ne représente rien : l'afficher en gros avec un
@@ -2223,7 +2250,16 @@
       });
     }
     initRerun();
-    bindClarification(r);
+    if (!waitForVerification) {
+      // Garder la question commune après « Retenir », même si la colonne
+      // choisie en avait proposé une autre.
+      var source = (lastComparisonArchive || []).filter(function (x) { return x.ok; });
+      if (source.length && !r.humanEdited && !r.editedTotal) {
+        showClarification(source.map(function (x) { return x.result; }), ecartsParAliment(source));
+      } else {
+        showClarification([r]);
+      }
+    }
     renderVerificationState();
     autoSaveCurrentResult();
     if (!keepPosition) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -2294,7 +2330,7 @@
                    error: 'résultat incohérent refusé : ' + r.blocking.join(' ') };
         }
         return { ok: true, provider: p, model: r.model || '',
-                 total: r.totalCarbsG, items: r.items || [] };
+                 total: r.totalCarbsG, items: r.items || [], clarification: r.clarification };
       })
       .catch(function (e) { return { ok: false, provider: p, error: e.message }; });
   }
@@ -2553,7 +2589,7 @@
         lastResult.verifyTotalCarbsG = v.total;
         lastResult.rangeLowG = Math.min(lastResult.rangeLowG, v.total);
         lastResult.rangeHighG = Math.max(lastResult.rangeHighG, v.total);
-        renderResults(lastResult, true);
+        renderResults(lastResult, true, true);
         if (verifiedDate) {
           if (!Storage.updateHistory(verifiedDate, {
             totalCarbsG: lastResult.mergedTotalCarbsG,
@@ -2563,6 +2599,15 @@
         }
       }
       renderVerificationState();
+      // L'estimation principale reste visible pendant la vérification. Attendre
+      // les deux avis pour la question évite de changer les boutons sous le doigt.
+      if (!touched && !lastCompare) {
+        var candidates = [verifiedResult];
+        if (v.ok) candidates.push({ totalCarbsG: v.total, items: v.items, clarification: v.clarification });
+        showClarification(candidates, v.ok ? ecartsParAliment(candidates.map(function (r) {
+          return { result: r };
+        })) : []);
+      }
       if (verifiedDate) {
         if (!Storage.updateHistory(verifiedDate, {
           verification: {
@@ -3333,6 +3378,7 @@
     }
     oublierEnCours();
     updateResultSaveState();
+    if ($('clarification-slot')) $('clarification-slot').innerHTML = '';
     scheduleReminderFor(entry);
     toast('Repas confirmé dans l\'historique.');
   }
@@ -4711,7 +4757,7 @@
     currentDominantConfirmed = !!e.dominantConfirmed;
     lastResult.dominantConfirmed = currentDominantConfirmed;
     lastEstimateContext = ctx;
-    clarificationRepondue = ctx.clarificationAnswered === true;
+    clarificationRecap = '';
     lastVerification = restoredVerification;
     images = [];
     lastEstimateImages = [];

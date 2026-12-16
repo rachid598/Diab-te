@@ -1109,6 +1109,169 @@ async function ecran(page, liste, contexte) {
     return window.__clarifCalls[2].clarificationAnswered !== true;
   }), 'un nouveau repas peut recevoir sa propre question de clarification');
 
+  console.log('\nQuestion commune et réponse libre :');
+  const raisin = avis('gemini', 'gemini-3.1-flash-lite', 25, [['Raisin', 20], ['Amandes', 5]]);
+  const dattes = avis('openrouter', 'x-ai/grok-4.5', 55, [['Raisin', 20], ['Dattes', 35]]);
+  raisin.result.clarification = question;
+  dattes.result.clarification = {
+    question: 'Quels sont les morceaux à gauche du raisin ?',
+    options: ['Dattes', 'Pruneaux', 'Autre', 'Je ne sais pas'], impactCarbsG: 18
+  };
+  await ecran(page, [raisin, dattes], { imageCount: 1 });
+  await page.click('.mode-btn[data-mode="texte"]');
+  verifie(await page.locator('.clarif-card, .clarif-other').count() === 0,
+    'une photo absente après restauration reste indisponible même en mode texte');
+
+  await page.evaluate(function () {
+    const key = 'diabete.settings.v1';
+    const s = JSON.parse(localStorage.getItem(key));
+    s.verificationMode = 'ask';
+    s.verifyProvider = 'openrouter';
+    s.apiKeys.openrouter = 'cle-test';
+    localStorage.setItem(key, JSON.stringify(s));
+    localStorage.removeItem('diabete.encours.v1');
+  });
+  await page.reload();
+  await page.evaluate(function (pair) {
+    window.__pair = pair;
+    window.__calls = [];
+    window.Camera.processFiles = function (files) {
+      return Promise.resolve({ errors: [], results: [{
+        base64: files[0].name, mediaType: 'image/jpeg', previewUrl: ''
+      }] });
+    };
+    window.Estimator.estimateWith = function (p, images, ctx) {
+      window.__calls.push({ p, image: images[0] && images[0].base64, ctx });
+      if (window.__fail) return Promise.reject(new Error('Panne simulée'));
+      const r = window.__pair[p === 'gemini' ? 0 : 1].result;
+      return Promise.resolve(Object.assign({}, r, { provider: p, fromText: false, blocking: [] }));
+    };
+    document.getElementById('user-notes').value = 'à gauche du raisin';
+    document.getElementById('extra-drink').value = 'thé';
+  }, [raisin, dattes]);
+  const ajouterPhoto = async function (name) {
+    await page.setInputFiles('#gallery-input', { name, mimeType: 'image/jpeg', buffer: Buffer.from('test') });
+    await page.waitForSelector('#clear-photos:visible', { timeout: 5000 });
+  };
+  await ajouterPhoto('repas.jpg');
+  await page.click('#estimate-btn');
+  await page.waitForSelector('.clarif-card', { timeout: 5000 });
+  verifie(await page.locator('.clarif-q').count() === 1 &&
+      /raisin/.test(await page.textContent('.clarif-q')) &&
+      await page.locator('.clarif-opt').count() === 2 &&
+      await page.evaluate(() => !!(document.querySelector('.clarif-card').compareDocumentPosition(
+        document.querySelector('.cmp-table')) & Node.DOCUMENT_POSITION_FOLLOWING)),
+    'avant le choix de l’avis, une seule question sur le principal désaccord et aucun bouton générique en double');
+  const datePaire = await page.evaluate(() => JSON.parse(localStorage.getItem('diabete.encours.v1')).date);
+  await page.click('#clear-photos');
+  await ajouterPhoto('demain.jpg');
+  await page.evaluate(function () {
+    window.__fail = true;
+    document.getElementById('user-notes').value = 'repas suivant';
+    document.getElementById('extra-drink').value = 'lait';
+  });
+  await page.click('.clarif-other summary');
+  await page.fill('.clarif-input', '   ');
+  verifie(await page.evaluate(() => {
+    const area = document.querySelector('#clarification-slot');
+    return area.scrollWidth <= area.clientWidth + 1 &&
+      document.querySelector('.estimate-dock').getBoundingClientRect().bottom <=
+      document.querySelector('.clarif-send').getBoundingClientRect().top;
+  }), 'sur mobile, le bouton d’analyse initiale ne recouvre pas le champ et sa relance');
+  verifie(await page.isDisabled('.clarif-send') && await page.evaluate(() => window.__calls.length === 2),
+    'ouvrir le champ et taper des espaces ne déclenchent aucun envoi');
+  const correctionLibre = 'Saucisse <em>fumée</em>';
+  await page.fill('.clarif-input', correctionLibre);
+  await page.click('.clarif-send');
+  await page.waitForSelector('.clarif-error:not(:empty)', { timeout: 5000 });
+  verifie(await page.inputValue('.clarif-input') === correctionLibre &&
+      await page.locator('.cmp-use').count() === 2 &&
+      await page.evaluate(() => !JSON.parse(localStorage.getItem('diabete.encours.v1')).ctx.clarificationAnswered),
+    'une panne conserve le brouillon, les deux choix et la réponse pour réessayer');
+  await page.evaluate(function () {
+    window.__fail = false;
+    const btn = document.querySelector('.clarif-send');
+    btn.click(); btn.click();
+  });
+  await page.waitForSelector('.clarif-recap', { timeout: 5000 });
+  verifie(await page.evaluate(function (answer) {
+    const calls = window.__calls, original = calls[0];
+    return calls.length === 6 && calls.slice(2).every(function (c) {
+      return c.image === 'repas.jpg' && c.ctx.extras === 'Boisson : thé' &&
+        c.ctx.mealAt === original.ctx.mealAt && c.ctx.clarificationAnswered &&
+        c.ctx.notes.startsWith('à gauche du raisin\n') && c.ctx.notes.endsWith(' → ' + answer);
+    }) && document.getElementById('user-notes').value === 'repas suivant';
+  }, correctionLibre), 'un double clic relance une seule paire sur la photo et le contexte d’origine, sans écraser la saisie suivante');
+  verifie((await page.textContent('.clarif-recap')).includes(correctionLibre) &&
+      await page.locator('.clarif-recap em, .clarif-card').count() === 0 &&
+      await page.evaluate(date => {
+        const entry = JSON.parse(localStorage.getItem('diabete.history.v1')).find(x => x.date === date);
+        return entry && entry.input.clarificationAnswered && entry.choiceRequired && entry.draft;
+      }, datePaire), 'la réponse est affichée comme texte, le même brouillon exige encore un choix et la question ne boucle pas');
+  await page.locator('.cmp-use').first().click();
+  verifie(await page.locator('.clarif-card').count() === 0, 'retenir un avis ne repose pas la question');
+
+  await page.evaluate(function () { window.__pair.forEach(x => { x.result.clarification = null; }); });
+  await page.click('#estimate-btn');
+  await page.waitForSelector('.clarif-card', { timeout: 5000 });
+  verifie(/Dattes/.test(await page.textContent('.clarif-q')) && /Écart entre les avis/.test(
+    await page.textContent('.clarif-reason')) && await page.isVisible('.clarif-input'),
+    'en cas d’omission possible, la question locale accepte directement une réponse libre');
+  await page.click('.clarif-skip');
+  await page.locator('.cmp-use').last().click();
+  verifie(await page.locator('.clarif-card, .clarif-other').count() === 0 &&
+      await page.evaluate(() => window.__calls.length === 8) &&
+      /55/.test(await page.textContent('.hero-carbs')),
+    'ignorer la question en comparaison conserve le choix des avis sans appel supplémentaire');
+
+  await page.evaluate(function () {
+    window.__pair[1].result = window.__pair[0].result;
+  });
+  await page.click('#estimate-btn');
+  await page.waitForSelector('.clarif-other', { timeout: 5000 });
+  verifie(await page.locator('.clarif-card').count() === 0 &&
+      await page.isHidden('.clarif-input') && await page.evaluate(() => window.__calls.length === 10),
+    'en cas d’accord, une correction spontanée reste disponible sans question ni appel de plus');
+  await page.click('.clarif-other summary');
+  await page.fill('.clarif-input', 'Le fond du bol est du porridge.');
+  await page.click('.clarif-send');
+  await page.waitForSelector('.clarif-recap', { timeout: 5000 });
+  verifie(await page.evaluate(() => window.__calls.length === 12 &&
+      window.__calls[11].ctx.notes.endsWith('Correction du repas → Le fond du bol est du porridge.')),
+    'la précision volontaire est transmise même quand aucune IA ne pose de question');
+
+  await page.evaluate(function () {
+    const key = 'diabete.settings.v1';
+    const s = JSON.parse(localStorage.getItem(key));
+    s.verificationMode = 'auto';
+    s.mergeVerification = false;
+    s.models = { gemini: 'gemini-3.1-flash-lite', openrouter: 'x-ai/grok-4.5' };
+    localStorage.setItem(key, JSON.stringify(s));
+    localStorage.removeItem('diabete.encours.v1');
+  });
+  await page.reload();
+  await page.evaluate(function (pair) {
+    window.Estimator.estimate = async function () {
+      return Object.assign({}, pair[0].result, { provider: 'gemini', fromText: true, blocking: [] });
+    };
+    window.Estimator.estimateWith = function () {
+      return new Promise(function (resolve) {
+        window.__finishVerify = function () { resolve(pair[1].result); };
+      });
+    };
+  }, [raisin, dattes]);
+  await page.click('.mode-btn[data-mode="texte"]');
+  await page.fill('#user-notes', 'Un bol de fruits secs');
+  await page.click('#estimate-btn');
+  await page.waitForSelector('.hero-carbs', { timeout: 5000 });
+  verifie(await page.locator('.clarif-card').count() === 0 &&
+    /25/.test(await page.textContent('.hero-carbs')),
+    'le premier résultat est visible pendant la vérification automatique');
+  await page.evaluate(() => window.__finishVerify());
+  await page.waitForSelector('.clarif-card', { timeout: 5000 });
+  verifie(/raisin/.test(await page.textContent('.clarif-q')),
+    'la vérification automatique tient compte de la question du second avis');
+
   /* Repli automatique vers un second fournisseur : le cas d'usage exact
      évoqué en discussion (clé Gemini à sec en plein repas) est simulé en
      faisant échouer le fournisseur principal avec la même erreur 429 que

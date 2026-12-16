@@ -356,6 +356,12 @@ select.input { -webkit-appearance: none; appearance: none;
 }
 .estimate-dock .btn-lg { margin: 0; }
 .estimate-dock .compare-toggle { margin: 0 0 7px; padding: 7px 9px; }
+/* L'action du repas suivant reste au niveau de la saisie quand on descend
+   dans les résultats. Elle ne recouvre ni les choix ni la réponse libre. */
+#tab-analyze:has(#results:not([hidden]) #clarification-slot) .estimate-dock {
+  position: sticky; left: auto; width: auto; transform: none;
+  padding-inline: 0; border-inline: 0; box-shadow: none;
+}
 
 /* ---------- Photo capture ---------- */
 .thumbs { display: flex; gap: 9px; flex-wrap: wrap; margin-bottom: 10px; }
@@ -1382,8 +1388,19 @@ hr { border: none; border-top: 1px solid var(--border); margin: 18px 0; }
    déplacer de plus de 10 g, la lire après l'avoir recopié ne sert à rien. */
 .clarif-card { border: 1px solid var(--accent);
   background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
-.clarif-card h2 { margin-top: 0; font-size: 16px; }
-.clarif-q { font-size: 15px; line-height: 1.5; margin: 6px 0 8px; font-weight: 600; }
+#clarification-slot { overflow-wrap: anywhere; scroll-margin-block: 84px; }
+.clarif-card h2 { margin: 0; font-size: 14px; color: var(--accent); }
+.clarif-q { font-size: 17px; line-height: 1.4; margin: 6px 0 8px; font-weight: 650; }
+.clarif-reason { font-size: 13px; margin: 0; color: var(--accent); }
+.clarif-notice { line-height: 1.45; margin: 6px 0 12px; }
 .clarif-opts { flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; }
-.clarif-opt { min-height: 44px; }
-.clarif-skip { width: 100%; margin-top: 4px; }
+.clarif-opt { min-height: 44px; max-width: 100%; }
+.clarif-other summary { padding: 12px 0; color: var(--brand); cursor: pointer;
+  min-height: 44px; font-size: 14px; font-weight: 650; }
+#clarification-slot > .clarif-other { margin-bottom: 10px; }
+.clarif-input { margin: 5px 0; font-size: 16px; scroll-margin-bottom: 150px; }
+.clarif-skip, .clarif-send { width: 100%; margin-top: 4px; }
+.clarif-error { color: var(--danger); font-size: 14px; }
+.clarif-error:empty { display: none; }
+.clarif-recap { padding: 12px; background: var(--brand-soft); border-radius: var(--r);
+  color: var(--brand-800); font-size: 14px; line-height: 1.5; }
