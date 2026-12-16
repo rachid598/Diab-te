@@ -143,6 +143,11 @@ est imposée au modèle comme consigne :
 
 ### Les garde-fous
 
+**Confiance par aliment.** « Confiance IA élevée » et « Confiance IA moyenne »
+indiquent ce que le modèle déclare. « À vérifier » signale une confiance faible
+ou absente. Même une confiance élevée ne garantit ni le poids ni la teneur en
+glucides. Après correction, la ligne indique « Portion modifiée » ou « Saisie manuelle ».
+
 **La photo est contrôlée avant l'appel.** Netteté (variance du laplacien) et exposition
 sont mesurées **en local**, en quelques millisecondes et sans aucun appel réseau. Une vue
 floue ou écrasée est signalée sur sa propre vignette — avant de payer une estimation qu'on
@@ -165,7 +170,10 @@ la confiance que le modèle s'attribue. Aucun appel réseau, aucun coût.
 **Vérification croisée, aliment par aliment.** Un second modèle estime le même repas en
 parallèle. L'app compare les totaux **et le contenu** : deux modèles peuvent tomber sur
 70 g pour des raisons opposées, et annoncer « confirmé » là-dessus serait une fausse
-assurance. Elle dit alors précisément *« l'autre modèle voit du pain que le premier ignore »*.
+assurance. Même si les totaux sont proches, l’app indique quels aliments expliquent
+les écarts. Un aliment listé à 0 g reste distinct d’un aliment absent de la colonne.
+« Avec sucre » et « sans sucre » restent séparés lors de la comparaison et dans
+les nouvelles corrections de densité.
 
 **Densités personnelles.** Des trois verrous de l'estimation de portion — échelle,
 occlusion, densité —, seul le troisième résiste à la photo : un croissant aéré et un

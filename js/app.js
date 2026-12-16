@@ -3,7 +3,7 @@
   'use strict';
 
   var $ = function (id) { return document.getElementById(id); };
-  var APP_VERSION = '92'; // à garder synchro avec la version du service worker
+  var APP_VERSION = '93'; // à garder synchro avec la version du service worker
 
   /* Build natif MINIMAL exigé par ce bundle web.
      Le contenu web se met à jour par OTA, le code Java non : un APK ancien
@@ -149,10 +149,15 @@
   var CONF_LABEL = {
     high: 'Confiance déclarée par l’IA : élevée',
     medium: 'Confiance déclarée par l’IA : moyenne',
-    low: 'Confiance déclarée par l’IA : faible'
+    low: 'Confiance déclarée par l’IA : faible',
+    unknown: 'Confiance IA non précisée'
   };
-  // Forme courte pour la pastille d'un aliment (l'anglais brut y était affiché).
-  var CONF_SHORT = { high: 'sûr', medium: 'moyen', low: 'incertain' };
+  var CONF_SHORT = {
+    high: 'Confiance IA élevée',
+    medium: 'Confiance IA moyenne',
+    low: 'À vérifier',
+    unknown: 'À vérifier'
+  };
 
   var HISTORY_SOURCE = {
     photo: '📷 photo',
@@ -1533,11 +1538,11 @@
         if (r.absentDe.length) {
           var vus = [];
           r.vals.forEach(function (v, col) {
-            if (v) vus.push(escapeHtml(nom(colonnes[col])) + ' ' + v + ' g');
+            if (r.absentDe.indexOf(col) < 0) vus.push(escapeHtml(nom(colonnes[col])) + ' ' + v + ' g');
           });
           detail = vus.join(' · ') + ' — <em>non compté par ' +
             escapeHtml(r.absentDe.map(function (col) { return nom(colonnes[col]); }).join(', ')) +
-            '</em>';
+            ' sous ce nom</em>';
         } else {
           detail = r.vals[r.loCol] + ' g (' + escapeHtml(nom(colonnes[r.loCol])) + ') → ' +
                    r.vals[r.hiCol] + ' g (' + escapeHtml(nom(colonnes[r.hiCol])) + ')';
@@ -1565,8 +1570,11 @@
 
     var memeContenu = true;
     for (var ci = 1; ci < ok.length && memeContenu; ci++) {
-      if (!foodComparison(ok[0].result.items, ok[ci].result.items).same) {
-        memeContenu = false;
+      for (var cj = 0; cj < ci; cj++) {
+        if (!foodComparison(ok[cj].result.items, ok[ci].result.items).same) {
+          memeContenu = false;
+          break;
+        }
       }
     }
 
@@ -1595,6 +1603,11 @@
           (avis.length > 2
             ? 'regarde le détail par aliment pour comprendre lequel se trompe.'
             : 'demande le troisième avis ci-dessous, ou compare le détail par aliment.') +
+          detailEcartsHtml(ecartsParAliment(ok), ok, nomDe) + '</div>';
+      } else if (!memeContenu) {
+        html += '<div class="cmp-warn">🔎 <strong>' +
+          (diff < 5 ? 'Totaux proches, calculs différents.' : 'Aliments ou quantités à vérifier.') +
+          '</strong> Les écarts peuvent se compenser. Vérifie les noms et les portions avant de choisir.' +
           detailEcartsHtml(ecartsParAliment(ok), ok, nomDe) + '</div>';
       }
     }
@@ -1667,11 +1680,6 @@
         ? '<span class="cmp-agree">✓ Avis concordants</span> — ' + (hi2 - lo2) + ' g d\'écart seulement.'
         : 'Valeurs de <strong>' + lo2 + ' à ' + hi2 + ' g</strong> · écart maximal de <strong>' +
           (hi2 - lo2) + ' g</strong>. Choisis d’après le détail, sans faire de moyenne.') + '</div>';
-      if (hi2 - lo2 < 5 && !memeContenu) {
-        html += '<div class="cmp-warn">⚠️ <strong>Totaux proches, calculs différents.</strong> ' +
-          'Les colonnes arrivent presque au même chiffre, mais pas avec les mêmes aliments ' +
-          'ou les mêmes quantités. Les erreurs peuvent se compenser : compare chaque ligne.</div>';
-      }
     }
 
     html += rerunHtml(true);
@@ -2128,7 +2136,9 @@
     html += '  <div class="hero-carbs">' + total + ' <small>g</small></div>';
     html += '  <div class="hero-parts">' + fr(parts) + ' <small>parts de glucides</small></div>';
     html += rangeBarHtml(r.rangeLowG, total, r.rangeHighG);
-    html += '  <div class="confidence conf-' + r.overallConfidence + '">' + CONF_LABEL[r.overallConfidence] + '</div>';
+    html += r.humanEdited || r.editedTotal
+      ? '<div class="confidence conf-unknown">Total modifié à vérifier</div>'
+      : '<div class="confidence conf-' + r.overallConfidence + '">' + CONF_LABEL[r.overallConfidence] + '</div>';
     /* Formulation volontairement non impérative. « À saisir dans ta pompe »
        transformait une estimation en instruction, alors que la fourchette
        mesurée sur le banc s'étend de 0,62 à 1,66 fois le chiffre affiché. */
@@ -2383,11 +2393,11 @@
      Un aliment absent d'une colonne vaut 0 g pour elle : ne pas voir les frites
      est une divergence à afficher, pas une donnée manquante à ignorer. */
   function ecartsParAliment(ok) {
-    var groupes = {};
+    var groupes = Object.create(null);
     ok.forEach(function (x, col) {
       ((x.result && x.result.items) || []).forEach(function (it) {
         var g = Math.round(Number(it.carbsG) || 0);
-        if (g < 5) return;            // même plancher que foodDisagreements
+        // Garder les petites valeurs, même 0 g. Seul l'écart final est filtré.
         var cle = Storage.foodKey(it.name) || String(it.name || '').toLowerCase();
         if (!cle) return;
         if (!groupes[cle]) groupes[cle] = { nom: it.name, par: {} };
@@ -2401,7 +2411,7 @@
       var vals = ok.map(function (_, col) { return g.par[col] || 0; });
       var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
       var absentDe = [];
-      vals.forEach(function (v, col) { if (!g.par[col]) absentDe.push(col); });
+      vals.forEach(function (v, col) { if (g.par[col] == null) absentDe.push(col); });
       return {
         nom: g.nom, vals: vals, ecart: hi - lo,
         loCol: vals.indexOf(lo), hiCol: vals.indexOf(hi), absentDe: absentDe
@@ -2443,13 +2453,13 @@
     ]);
     var listeEcarts = '';
     if (d.onlyTheirs.length) {
-      listeEcarts += '<br>• ' + escapeHtml(nom) + ' voit aussi : <strong>' +
+      listeEcarts += '<br>• Au moins 5 g uniquement chez ' + escapeHtml(nom) + ' sous ce nom : <strong>' +
         d.onlyTheirs.map(function (x) {
           return escapeHtml(x.name) + ' (' + x.carbsG + ' g)';
         }).join(', ') + '</strong>';
     }
     if (d.onlyMine.length) {
-      listeEcarts += '<br>• ' + escapeHtml(nom) + ' ne voit pas : <strong>' +
+      listeEcarts += '<br>• Au moins 5 g uniquement dans le premier avis sous ce nom : <strong>' +
         d.onlyMine.map(function (x) {
           return escapeHtml(x.name) + ' (' + x.carbsG + ' g)';
         }).join(', ') + '</strong>';
@@ -2464,9 +2474,9 @@
 
     if (ecart <= seuil && d.same && !duplicateModel) {
       el.className = 'verify-box v-ok';
-      el.innerHTML = '✅ <strong>Confirmé</strong> par ' + escapeHtml(nom) + ' : ' +
+      el.innerHTML = '<strong>Avis concordant</strong> de ' + escapeHtml(nom) + ' : ' +
         v.total + ' g (' + parts + ' parts), soit ' + Math.round(ecart) + ' % d\'écart, ' +
-        'et les deux modèles voient les mêmes aliments.';
+        'avec des estimations proches par aliment. Vérifie les portions.';
     } else if (duplicateModel) {
       el.className = 'verify-box v-warn';
       el.innerHTML = '⚠️ <strong>Vérification non indépendante</strong> — les deux réponses ' +
@@ -2475,9 +2485,9 @@
       /* Totaux proches mais désaccord sur le CONTENU : c'est le cas que la
          comparaison des seuls totaux laissait passer pour une confirmation. */
       el.className = 'verify-box v-warn';
-      el.innerHTML = '🔍 <strong>Totaux proches, mais pas le même repas</strong> — ' +
+      el.innerHTML = '🔍 <strong>Totaux proches, détail à vérifier</strong> — ' +
         escapeHtml(nom) + ' arrive à ' + v.total + ' g (' + Math.round(ecart) +
-        ' % d\'écart) en comptant des aliments différents.' + listeEcarts +
+        ' % d\'écart) avec des aliments ou des quantités différents.' + listeEcarts +
         '<br>Les deux erreurs se compensent peut-être. Relis « Ce que l\'IA a vu ».';
     } else {
       el.className = 'verify-box v-alert';
@@ -2988,8 +2998,11 @@
         '<div class="item-main">' +
         '  <div class="item-name"><input class="input item-name-edit" type="text" value="' +
              escapeHtml(it.name) + '" data-name-i="' + idx + '" aria-label="Nom de l’aliment">' +
-             ' <span class="mini-conf conf-' + it.confidence + '">' +
-             (CONF_SHORT[it.confidence] || it.confidence) + '</span></div>' +
+             (it.manualEntry
+               ? ' <span class="mini-conf conf-unknown">' +
+                 (editableGrams ? 'Portion modifiée' : 'Saisie manuelle') + '</span>'
+               : ' <span class="mini-conf conf-' + it.confidence + '">' +
+                 CONF_SHORT[it.confidence] + '</span>') + '</div>' +
         '  <div class="item-detail">' + editControl + '</div>' +
         '</div>' +
         '<div class="item-carb">' + it.carbsG + ' g</div>' +
@@ -3013,6 +3026,8 @@
              chiffre saisi dans la pompe n'avait pas bougé d'un gramme. */
           if (!it.needsNutrition) it.renamedFrom = it.name;
           it.needsNutrition = true;
+          it.confidence = 'unknown';
+          it.manualEntry = false;
           /* Masse, densité et macros décrivent l'ancien aliment. Les garder
              permettait de débloquer la ligne en changeant seulement sa masse,
              donc de calculer l'avoine avec la densité du fromage blanc. */
@@ -3060,6 +3075,8 @@
         /* Reprendre le chiffre à la main est ce qui lève le blocage posé par un
            renommage : à partir d'ici les glucides ne viennent plus de l'aliment
            précédent, ils viennent de l'utilisateur. */
+        lastResult.items[i].confidence = 'unknown';
+        lastResult.items[i].manualEntry = true;
         delete lastResult.items[i].needsNutrition;
         delete lastResult.items[i].renamedFrom;
         recomputeTotal();
@@ -3100,7 +3117,8 @@
         carbDensityPer100g: null,
         carbsG: Math.round(carbs),
         added: true,
-        confidence: 'medium',
+        confidence: 'unknown',
+        manualEntry: true,
         assumptions: 'Valeur saisie manuellement.'
       });
       recomputeTotal();
@@ -4614,6 +4632,18 @@
     var ctx = safePendingContext(e.input, e.source === 'photo' ? 1 : 0);
     try { lastResult = Estimator.sanitize(snapshot, ctx); }
     catch (err2) { toast('Brouillon invalide : impossible de le reprendre.'); return; }
+    // Seul le brouillon local peut attester une saisie. Ne pas réactiver
+    // humanEdited, qui autorise la validation d'un recalcul après blocage.
+    lastResult.editedTotal = snapshot.humanEdited === true || snapshot.editedTotal === true;
+    lastResult.items.forEach(function (it, i) {
+      var source = snapshot.items[i];
+      if (source && (source.manualEntry === true ||
+          (source.added && source.portionDescription === 'portion ajoutée manuellement' &&
+           source.assumptions === 'Valeur saisie manuellement.'))) {
+        it.manualEntry = true;
+        lastResult.editedTotal = true;
+      }
+    });
 
     /* Une reprise change de repas. Rien de l'écran précédent ne doit survivre :
        ni une réponse IA encore en vol, ni surtout l'archive de ses colonnes.

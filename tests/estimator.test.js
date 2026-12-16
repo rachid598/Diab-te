@@ -121,6 +121,18 @@ test('une fourchette brute invalide bloque mais ne devient jamais la fourchette 
   assert.match(contradictory.blocking.join(' '), /somme des aliments.*hors de la fourchette/i);
 });
 
+test('ni une confiance absente ni une valeur inconnue ne valent une confiance moyenne', () => {
+  const { Estimator } = env();
+  const r = raw(40);
+  delete r.items[0].confidence;
+  r.overallConfidence = 'certain';
+  const got = Estimator.sanitize(r, {imageCount: 1});
+  Estimator.refresh(got);
+  assert.equal(got.items[0].confidence, 'unknown');
+  assert.equal(got.overallConfidence, 'unknown');
+  assert.equal(got.totalCarbsG, 40);
+});
+
 test('la confiance IA et le repère ne resserrent pas la bande empirique', () => {
   const { Estimator } = env();
   const high = raw(100);

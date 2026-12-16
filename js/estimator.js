@@ -1294,7 +1294,7 @@
   }
   function normConf(c) {
     c = (c || '').toString().toLowerCase();
-    return (c === 'high' || c === 'medium' || c === 'low') ? c : 'medium';
+    return (c === 'high' || c === 'medium' || c === 'low') ? c : 'unknown';
   }
 
   var PROVIDER_LABEL = {

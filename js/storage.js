@@ -295,7 +295,7 @@
 
   var FOOD_STOP = {
     de: 1, du: 1, des: 1, la: 1, le: 1, les: 1, un: 1, une: 1, au: 1, aux: 1,
-    et: 1, avec: 1, sans: 1, dans: 1, portion: 1, part: 1, tranche: 1, morceaux: 1,
+    et: 1, avec: 1, dans: 1, portion: 1, part: 1, tranche: 1, morceaux: 1,
     morceau: 1, demi: 1, demie: 1, entier: 1, entiere: 1, petit: 1, petite: 1,
     grand: 1, grande: 1, maison: 1, frais: 1, fraiche: 1, cuit: 1, cuite: 1,
     grille: 1, grillee: 1, roti: 1, rotie: 1, vapeur: 1,
@@ -321,7 +321,9 @@
     var s = (value || '').toString().toLowerCase()
       .replace(/œ/g, 'oe').replace(/æ/g, 'ae');
     if (s.normalize) s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    return s.replace(/\bpommes?\s+de\s+terre\b/g, ' pomme_de_terre ')
+    // Garder la négation et distinguer aussi « 0 % sucre » d'« avec sucre ».
+    return s.replace(/\b0\s*%?\s*(?:de\s+)?sucres?\b/g, ' zero sucre ')
+      .replace(/\bpommes?\s+de\s+terre\b/g, ' pomme_de_terre ')
       .replace(/\bpois\s+chiches?\b/g, ' pois_chiche ')
       .replace(/\bharicots?\s+verts?\b/g, ' haricot_vert ')
       .replace(/[^a-z0-9_]+/g, ' ').trim();
@@ -345,6 +347,12 @@
     var ka = foodKey(typeof a === 'string' ? a : a && a.name);
     var kb = foodKey(typeof b === 'string' ? b : b && b.name);
     return !!ka && ka === kb;
+  }
+
+  // Avant la v93 « avec sucre » et « sans sucre » pouvaient partager une clé.
+  // Ne pas réutiliser les anciennes mesures sous une autre variante.
+  function densityMatchesKey(record, key) {
+    return isObject(record) && (!record.n || foodKey(record.n) === key);
   }
 
   /* Appariement un-à-un : un même « riz » ne peut pas valider deux lignes et
@@ -1373,7 +1381,7 @@
       if (!key || d == null || d < 1 || d > 100) return false;
       var all = read(KEYS.densities, {});
       if (!isObject(all)) all = {};
-      var rec = isObject(all[key]) ? all[key] : { n: '', s: [] };
+      var rec = densityMatchesKey(all[key], key) ? all[key] : { n: '', s: [] };
       var samples = Array.isArray(rec.s) ? rec.s.filter(function (x) {
         return finite(x) != null && x >= 1 && x <= 100;
       }) : [];
@@ -1397,7 +1405,7 @@
       var key = foodKey(name);
       if (!key) return null;
       var all = read(KEYS.densities, {});
-      var rec = isObject(all) && isObject(all[key]) ? all[key] : null;
+      var rec = isObject(all) && densityMatchesKey(all[key], key) ? all[key] : null;
       var samples = rec && Array.isArray(rec.s) ? rec.s.filter(function (x) {
         return finite(x) != null && x >= 1 && x <= 100;
       }) : [];
@@ -1431,7 +1439,8 @@
       if (isObject(all)) {
         Object.keys(all).forEach(function (k) {
           var rec = all[k];
-          var d = isObject(rec) ? self.getFoodDensity(rec.n || k) : null;
+          if (!densityMatchesKey(rec, k)) return;
+          var d = self.getFoodDensity(rec.n || k);
           if (!d) return;
           vus[foodKey(d.name)] = true;
           out.push(d);

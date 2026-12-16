@@ -49,6 +49,27 @@ test('foodKey et sameFood gardent les variantes nutritionnellement distinctes', 
   assert.equal(Storage.sameFood('poulet grillé', 'filet de poulet'), true);
 });
 
+test('la comparaison distingue les variantes sucrées et sans sucre', () => {
+  const { Storage } = env();
+  assert.equal(Storage.sameFood('Thé avec sucre', 'thé sans sucre'), false);
+  assert.equal(Storage.sameFood('Thé avec sucre', 'thé 0 % sucre'), false);
+  assert.equal(Storage.sameFood('Compote sans sucres ajoutés', 'compote sans sucre'), false);
+  assert.equal(Storage.sameFood('Thé sans sucre', 'thé sans sucres'), true);
+  assert.equal(Storage.sameFood('Yaourt non sucré', 'yaourt sucré'), false);
+});
+
+test('une ancienne densité sans sucre ne passe pas dans la variante avec sucre', () => {
+  const { Storage } = env(memoryStorage({ 'diabete.densites.v1': JSON.stringify({
+    'compote|sucre': { n: 'Compote sans sucre', s: [8] }
+  }) }));
+  assert.equal(Storage.getFoodDensity('Compote avec sucre'), null);
+  Storage.noteFoodDensity('Compote sans sucre', 9);
+  assert.equal(Storage.getFoodDensities().length, 1, 'l’ancienne clé ne duplique pas la nouvelle');
+  Storage.noteFoodDensity('Compote avec sucre', 19);
+  assert.equal(Storage.getFoodDensity('Compote avec sucre').density, 19);
+  assert.equal(Storage.getFoodDensity('Compote sans sucre').density, 9);
+});
+
 test('matchFoods est un appariement un-à-un avec les non-appariés explicites', () => {
   const { Storage } = env();
   const rice = { name: 'riz blanc', carbsG: 20 };

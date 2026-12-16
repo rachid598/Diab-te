@@ -391,6 +391,59 @@ async function ecran(page, liste, contexte) {
   verifie(true, 'Échap ferme la modale et rend le focus au bouton Réglages');
 
   const riz = 'riz blanc';
+  console.log('\nConfiance par aliment :');
+  const confiance = avis('gemini', 'gemini-3.1-flash-lite', 48,
+    [['Riz', 20], ['Pain', 16], ['Pomme', 12], ['Eau', 0]]);
+  confiance.result.items[0].confidence = 'high';
+  confiance.result.items[2].confidence = 'low';
+  delete confiance.result.items[3].confidence;
+  const autreAvis = avis('openrouter', 'x-ai/grok-4.5', 48, riz);
+  delete autreAvis.result.overallConfidence;
+  await ecran(page, [confiance, autreAvis]);
+  verifie(await page.locator('.cmp-table .conf-unknown').textContent() === 'Confiance IA non précisée',
+    'la comparaison ne fabrique pas une confiance moyenne');
+  await page.locator('.cmp-use').first().click();
+  const badges = page.locator('#items-list .mini-conf');
+  verifie((await badges.allTextContents()).join('|') ===
+    'Confiance IA élevée|Confiance IA moyenne|À vérifier|À vérifier',
+    'la confiance est attribuée à l’IA, y compris sur une estimation haute');
+  verifie(await page.locator('.result-hero .confidence').textContent() ===
+    'Confiance déclarée par l’IA : moyenne', 'le total garde sa propre confiance');
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    verifie(await badges.evaluateAll(nodes => nodes.length === 4 && nodes.every(n =>
+      n.scrollWidth <= n.clientWidth + 1 &&
+      n.getBoundingClientRect().right <= n.closest('.item-main').getBoundingClientRect().right + 1)),
+      'les libellés tiennent dans la colonne à ' + width + ' px');
+  }
+  const reponses = ['Compote', '11'];
+  const ajout = dialog => dialog.accept(reponses.shift());
+  page.on('dialog', ajout);
+  await page.click('#add-result-item');
+  page.off('dialog', ajout);
+  verifie(await badges.count() === 5 && await badges.last().textContent() === 'Saisie manuelle' &&
+    await page.locator('.result-hero .confidence').textContent() === 'Total modifié à vérifier',
+    'ni l’ajout manuel ni le total modifié ne portent une confiance IA');
+  await page.locator('.item-name-edit').first().fill('Semoule');
+  await page.locator('.item-name-edit').first().dispatchEvent('change');
+  verifie(await badges.first().textContent() === 'À vérifier' && await page.locator('.blocked-box').count() === 1,
+    'un renommage retire la confiance de l’ancien aliment et garde le blocage');
+  await page.locator('.item-grams-edit').first().fill('22');
+  await page.locator('.item-grams-edit').first().dispatchEvent('change');
+  verifie(await badges.first().textContent() === 'Saisie manuelle' &&
+    await badges.nth(1).textContent() === 'Confiance IA moyenne',
+    'seule la ligne corrigée change de provenance');
+  const dateCorrigee = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('diabete.history.v1')).find(e =>
+      e.items.some(i => i.name === 'Semoule')).date);
+  await page.click('.tab[data-tab="history"]');
+  await page.locator('.history-head[data-open="' + dateCorrigee + '"]').click();
+  await page.locator('.history-resume[data-resume="' + dateCorrigee + '"]').click();
+  verifie(await badges.first().textContent() === 'Saisie manuelle' &&
+    await badges.last().textContent() === 'Saisie manuelle' &&
+    await page.locator('.result-hero .confidence').textContent() === 'Total modifié à vérifier',
+    'les saisies manuelles et le total modifié restent identifiés à la reprise');
+
   const pain = 'pain baguette';
 
   console.log('Écran de comparaison :');
@@ -560,6 +613,31 @@ async function ecran(page, liste, contexte) {
     'mêmes noms et même total, mais répartition opposée, ne sont PAS concordants');
   verifie(/calculs différents/i.test(vu.texte),
     'la compensation entre aliments est expliquée');
+  verifie(/pain/i.test(await page.locator('.cmp-gap li:first-child').textContent()) &&
+    /32 g/.test(await page.textContent('.cmp-gap')),
+    'malgré 2 g d’écart total, les 32 g d’écart sur le pain sont mis en tête');
+
+  await ecran(page, [
+    avis('gemini', 'gemini-3.1-flash-lite', 50, [[riz, 50], ['Thé', 0]]),
+    avis('openrouter', 'x-ai/grok-4.5', 50, [[riz, 38], ['Thé', 12]])
+  ]);
+  const leThe = await page.locator('.cmp-gap li').filter({hasText: 'Thé'}).textContent();
+  verifie(/0 g/.test(leThe) && /12 g/.test(leThe) && !/non compté/.test(leThe),
+    'un aliment renseigné à 0 g est distingué d’un aliment oublié');
+  await ecran(page, [
+    avis('gemini', 'gemini-3.1-flash-lite', 35, 'Thé avec sucre'),
+    avis('openrouter', 'x-ai/grok-4.5', 35, 'Thé sans sucre')
+  ]);
+  verifie(await page.locator('.cmp-agree').count() === 0 &&
+    await page.locator('.cmp-gap li').count() === 2,
+    'avec ou sans sucre ne sont pas déclarés concordants');
+  await ecran(page, [
+    avis('gemini', 'gemini-3.1-flash-lite', 50, [[riz, 25], [pain, 25]]),
+    avis('openrouter', 'x-ai/grok-4.5', 50, [[riz, 30], [pain, 20]]),
+    avis('claude', 'claude-opus-5', 50, [[riz, 20], [pain, 30]])
+  ]);
+  verifie(await page.locator('.cmp-agree').count() === 0 && /10 g/.test(await page.textContent('.cmp-gap')),
+    'à trois avis, le deuxième et le troisième sont aussi comparés entre eux');
 
   vu = await ecran(page, [avis('gemini', 'gemini-3.1-flash-lite', 48, riz),
                           avis('openrouter', 'google/gemini-3.1-flash-lite', 50, riz)]);
@@ -617,6 +695,8 @@ async function ecran(page, liste, contexte) {
   await page.waitForSelector('.item-grams-edit');
   await page.locator('.item-grams-edit').first().fill('140');
   await page.locator('.item-grams-edit').first().dispatchEvent('change');
+  verifie(await badges.first().textContent() === 'Portion modifiée',
+    'une modification du poids ne présente pas les glucides comme saisis à la main');
   await page.click('#reopen-compare');
   await page.waitForSelector('.cmp-table');
   const totalOriginal = await page.locator('.cmp-row-main .cmp-td').first().textContent();

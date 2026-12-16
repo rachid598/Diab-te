@@ -433,6 +433,7 @@ select.input { -webkit-appearance: none; appearance: none;
 .conf-high { background: color-mix(in srgb, var(--ok) 16%, var(--surface)); color: var(--ok); }
 .conf-medium { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); color: var(--accent); }
 .conf-low { background: color-mix(in srgb, var(--danger) 15%, var(--surface)); color: var(--danger); }
+.conf-unknown { background: var(--surface); color: var(--muted); }
 
 .pump-hint {
   margin-top: 16px; background: rgba(255, 255, 255, .09);
@@ -468,7 +469,7 @@ select.input { -webkit-appearance: none; appearance: none;
 .item-carb { font-weight: 800; white-space: nowrap; font-size: 15px; }
 .item-remove { background: none; border: none; color: var(--danger); font-size: 17px; cursor: pointer; padding: 4px; }
 .result-add-item { width: 100%; margin-top: 12px; border-style: dashed; }
-.mini-conf { font-size: 9px; text-transform: uppercase; letter-spacing: 0; padding: 2px 6px; border-radius: var(--r-full); font-weight: 800; }
+.mini-conf { font-size: 12px; line-height: 1.35; padding: 3px 8px; border-radius: var(--r-sm); font-weight: 700; }
 
 .notes-box {
   background: color-mix(in srgb, var(--accent) 9%, var(--surface));
