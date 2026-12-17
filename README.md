@@ -40,16 +40,22 @@ application Android.
 | | |
 |---|---|
 | **Web (PWA)** | **[rachid598.github.io/Diab-te](https://rachid598.github.io/Diab-te/)** — installable depuis le navigateur |
-| **Android (APK de test ARCore)** | **[glucovision.apk](https://github.com/rachid598/Diab-te/releases/download/apk-codex/glucovision.apk)** — branche et canal uniques `codex`, signé comme l'application existante |
+| **Android (APK de test ARCore)** | **[glucovision.apk](https://github.com/rachid598/Diab-te/releases/download/apk-codex/glucovision.apk)** — branche et canal uniques `codex` |
+
+> **Nouvelle signature Android depuis l’APK v94.** Avant de remplacer un ancien APK
+> signé différemment, exporte tes données dans **Réglages → Sauvegarde** et vérifie
+> le fichier hors de l’application. Garde tes clés API et tes photos originales
+> séparément. Consulte le [guide de migration et de vérification](signing/README.md)
+> avant toute désinstallation. La PWA reste indépendante.
 
 L'APK se met à jour **tout seul** : il vérifie au lancement s'il existe une version plus
-récente du contenu web, la télécharge et propose « Actualiser ». Une réinstallation n'est
-nécessaire que si une capacité **native** est ajoutée. Un bouton
+récente du contenu web, la télécharge et propose « Actualiser ». Une mise à jour du
+contenu web conserve le certificat de l’APK installé. Un bouton
 *Réglages → Vérifier les mises à jour* force le contrôle et dit précisément où ça bloque.
 
 Le dépôt ne maintient plus deux versions concurrentes « avec » et « sans » relief. La
 branche unique **`codex`** produit la même application Android et conserve le même
-`applicationId`, la même clé de signature et le même canal OTA. ARCore est une capacité
+`applicationId` et le même canal OTA. ARCore est une capacité
 **optionnelle** dans cet APK : le parcours photo classique reste disponible si le téléphone
 n'est pas compatible, si la carte n'est pas suivie ou si l'utilisateur ne l'active pas.
 

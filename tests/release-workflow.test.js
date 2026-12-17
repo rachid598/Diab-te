@@ -67,14 +67,24 @@ test('le workflow refuse toute branche autre que codex et garde une seule identi
   assert.match(workflow, /has_depth=true/);
   assert.match(workflow, /minimum_native_floor=2088/);
   assert.match(workflow,
-    /EXPECTED_CERT_SHA256: 48bb88d1d90aaa61578a5d65d3ffeb25085f2df035c100af64632336b160f53e/);
-    // Rotation du 11/09/2026 : plus aucun repli sur un fichier .jks committé.
-    assert.doesNotMatch(workflow, /signing\/glucovision-signing\.jks/,
-      'la clé de signature ne doit plus jamais être lue depuis un fichier du dépôt');
-    assert.match(workflow, /KEYSTORE_B64"\s*&&\s*-n\s*"\$KEYSTORE_PASS/,
-      'les deux secrets doivent être exigés, sans repli possible');
+    /EXPECTED_CERT_SHA256: b5faec5d72ba32478d85ec7da15fcda3bcbc46f9c2e519395b0d9345f7757a3c/);
   assert.match(workflow,
     /github\.event_name == 'push' &&\s*github\.ref == 'refs\/heads\/codex'/);
+});
+
+test('la signature de publication reste hors de Gradle, des PR et du dépôt', () => {
+  const cert = /EXPECTED_CERT_SHA256: ([a-f0-9]{64})/.exec(workflow)[1];
+  assert.ok(read('signing/README.md').includes(cert));
+  assert.doesNotMatch(workflow, /signing\/glucovision-signing\.jks|storePassword|keyPassword/);
+  assert.match(workflow, /KEYSTORE_B64"\s*&&\s*-n\s*"\$KEYSTORE_PASS/);
+  for (const secret of ['ANDROID_KEYSTORE_B64', 'ANDROID_KEYSTORE_PASS']) {
+    const lines = workflow.split('\n').filter(l => l.includes('secrets.' + secret));
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/codex'/);
+  }
+  assert.match(workflow, /assembleRelease[\s\S]+apksigner" sign[\s\S]+--ks-pass env:KEYSTORE_PASS/);
+  assert.match(workflow, /test "\$APK_CERT" = "\$EXPECTED_CERT_SHA256"/);
+  assert.match(workflow, /assert apk\['certificateSha256'\] == expected_cert/);
 });
 
 test('la carte repère imprimable et le PNG natif sont verrouillés octet par octet', () => {

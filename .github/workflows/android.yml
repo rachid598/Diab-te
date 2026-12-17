@@ -67,11 +67,13 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Empreinte de la clé de signature actuelle (rotation du 11/09/2026, voir
-  # signing/README.md). Toute app installée avec l'ancienne clé
-  # (6fbba12e3103b5919940ab0de529f900b3ce085c90195f898c9b4ee5265a4a8b) doit être
-  # désinstallée une fois avant d'accepter une mise à jour signée avec celle-ci.
-  EXPECTED_CERT_SHA256: 48bb88d1d90aaa61578a5d65d3ffeb25085f2df035c100af64632336b160f53e
+  # Certificat de publication depuis l'APK v94 (17/12/2026, voir signing/README.md).
+  EXPECTED_CERT_SHA256: b5faec5d72ba32478d85ec7da15fcda3bcbc46f9c2e519395b0d9345f7757a3c
+  APK_MIGRATION: >-
+    La signature Android change avec l’APK v94. Si tu utilises un ancien APK,
+    exporte tes données et vérifie ta sauvegarde avant de le désinstaller.
+    Conserve séparément les photos originales et tes clés API, exclues de l’export.
+    Installe ensuite le nouvel APK et importe la sauvegarde. La PWA reste indépendante.
   # Ces empreintes lient la carte imprimable au PNG réellement embarqué dans
   # l'APK. Toute régénération volontaire doit mettre à jour les deux valeurs,
   # le test de contrat et la documentation dans le même commit.
@@ -496,85 +498,65 @@ jobs:
         if: steps.variant.outputs.has_depth == 'true'
         run: bash scripts/check-java.sh
 
-      - name: Installer et vérifier la clé de signature
-        shell: bash
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
-        run: |
-          set -euo pipefail
-          fingerprint() {
-            local store="$1" password="$2" out="$RUNNER_TEMP/cert-$RANDOM.der"
-            keytool -exportcert -alias glucovision -keystore "$store" \
-              -storepass "$password" -file "$out" >/dev/null
-            sha256sum "$out" | cut -d' ' -f1
-          }
-
-          # Aucun repli sur un fichier committé : la clé n'existe QUE dans les
-          # secrets du dépôt depuis la rotation du 11/09/2026 (voir signing/README.md
-          # pour la raison — l'ancienne clé était committée en clair, mot de passe
-          # inclus, ce qui permettait à quiconique clonait le dépôt de signer un faux
-          # APK que les téléphones déjà installés auraient accepté comme mise à jour).
-          [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASS" ]] || {
-            echo "::error::ANDROID_KEYSTORE_B64 et ANDROID_KEYSTORE_PASS doivent être définis (secrets du dépôt) : plus aucun repli sur un fichier committé."
-            exit 1
-          }
-
-          DEST=android/app/glucovision-signing.jks
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$DEST"
-          PASS="$KEYSTORE_PASS"
-          ACTUAL=$(fingerprint "$DEST" "$PASS")
-          test "$ACTUAL" = "$EXPECTED_CERT_SHA256" || {
-            echo "::error::Le certificat des secrets ne correspond pas au téléphone ($ACTUAL)"
-            exit 1
-          }
-          echo "Empreinte vérifiée : $ACTUAL"
-
-          python3 - "$PASS" <<'PY'
-          import re, sys
-          password = sys.argv[1]
-          path = 'android/app/build.gradle'
-          text = open(path, encoding='utf-8').read()
-          block = (
-              '    signingConfigs {\n'
-              '        glucovisionStable {\n'
-              '            storeFile file("glucovision-signing.jks")\n'
-              '            storePassword "%s"\n'
-              '            keyAlias "glucovision"\n'
-              '            keyPassword "%s"\n'
-              '        }\n'
-              '    }\n' % (password, password)
-          )
-          match = re.search(r'android\s*\{\n', text)
-          if not match:
-              raise SystemExit('bloc android introuvable')
-          text = text[:match.end()] + block + text[match.end():]
-          release = re.search(r'(buildTypes\s*\{.*?\brelease\s*\{\s*\n)', text, re.S)
-          if not release:
-              raise SystemExit('bloc buildTypes.release introuvable')
-          signing = '            signingConfig signingConfigs.glucovisionStable\n'
-          text = text[:release.end()] + signing + text[release.end():]
-          open(path, 'w', encoding='utf-8').write(text)
-          PY
-
-      - name: Compiler l'APK release
+      - name: Compiler l'APK release sans clé de signature
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace
 
+      - name: Signer l'APK et contrôler le certificat
+        id: signature
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/codex' && secrets.ANDROID_KEYSTORE_B64 || '' }}
+          KEYSTORE_PASS: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/codex' && secrets.ANDROID_KEYSTORE_PASS || '' }}
+        run: |
+          set -euo pipefail
+          SRC=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          test -f "$SRC" || { echo "::error::APK non signé introuvable"; exit 1; }
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          mkdir -p dist
+          # La clé reste hors du projet, de Gradle et des artefacts.
+          umask 077
+          DIR=$(mktemp -d "$RUNNER_TEMP/gv-sign.XXXXXX")
+          STORE="$DIR/release.p12"
+          trap 'rm -f "$STORE" "$DIR/cert.der"; rmdir "$DIR"' EXIT
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            # Les PR exécutent le test de démarrage avec une clé jetable.
+            export KEYSTORE_PASS=$(openssl rand -hex 32)
+            keytool -genkeypair -alias glucovision -keyalg RSA -keysize 2048 -validity 2 \
+              -storetype PKCS12 -keystore "$STORE" -storepass:env KEYSTORE_PASS \
+              -dname "CN=GlucoVision PR test" -noprompt
+          else
+            [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASS" ]] || {
+              echo "::error::Secrets de signature Android manquants"
+              exit 1
+            }
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$STORE"
+          fi
+          unset KEYSTORE_B64
+          keytool -exportcert -alias glucovision -keystore "$STORE" \
+            -storepass:env KEYSTORE_PASS -file "$DIR/cert.der"
+          ACTUAL=$(sha256sum "$DIR/cert.der" | cut -d' ' -f1)
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" && "$ACTUAL" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo "::error::Certificat de publication inattendu ($ACTUAL)"
+            exit 1
+          fi
+          "$BUILD_TOOLS/apksigner" sign --ks "$STORE" --ks-key-alias glucovision \
+            --ks-pass env:KEYSTORE_PASS --key-pass env:KEYSTORE_PASS --v4-signing-enabled false \
+            --out dist/glucovision.apk "$SRC"
+          echo "certificate=$ACTUAL" >> "$GITHUB_OUTPUT"
+
       - name: Vérifier l'APK signé et son identité
         id: apk
         shell: bash
         env:
+          SIGNING_CERT: ${{ steps.signature.outputs.certificate }}
           APP_VERSION: ${{ steps.version.outputs.app }}
           APP_ID: ${{ steps.variant.outputs.app_id }}
         run: |
           set -euo pipefail
-          SRC=android/app/build/outputs/apk/release/app-release.apk
-          test -f "$SRC" || { echo "::error::APK release introuvable"; find android -name '*.apk'; exit 1; }
-          mkdir -p dist
-          cp "$SRC" dist/glucovision.apk
+          test -s dist/glucovision.apk
 
           # Le fichier source a été contrôlé avant compilation ; on contrôle ici
           # que Gradle a réellement embarqué les mêmes octets dans l'APK final.
@@ -597,12 +579,15 @@ jobs:
           test -x "$APKSIGNER" && test -x "$AAPT"
           "$APKSIGNER" verify --verbose --print-certs dist/glucovision.apk | tee "$RUNNER_TEMP/apksigner.txt"
           APK_CERT=$(awk -F': ' '/certificate SHA-256 digest:/ { print tolower($NF); exit }' "$RUNNER_TEMP/apksigner.txt")
-          test "$APK_CERT" = "$EXPECTED_CERT_SHA256" || {
+          test -n "$SIGNING_CERT" && test "$APK_CERT" = "$SIGNING_CERT" || {
             echo "::error::Mauvais certificat dans l'APK ($APK_CERT)"
             exit 1
           }
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+            test "$APK_CERT" = "$EXPECTED_CERT_SHA256"
+          fi
 
-          BADGING=$("$AAPT" dump badging dist/glucovision.apk | head -1)
+          BADGING=$("$AAPT" dump badging dist/glucovision.apk | sed -n '1p')
           echo "$BADGING"
           grep -Fq "name='$APP_ID'" <<< "$BADGING"
           grep -Fq "versionCode='$version_code'" <<< "$BADGING"
@@ -612,7 +597,7 @@ jobs:
           printf '%s  glucovision.apk\n' "$APK_SHA" > dist/glucovision.apk.sha256
           printf '{\n  "appId": "%s",\n  "appVersion": %s,\n  "versionCode": %s,\n  "versionName": "1.%s.0",\n  "sha256": "%s",\n  "certificateSha256": "%s"\n}\n' \
             "$APP_ID" "$APP_VERSION" "$version_code" "$APP_VERSION" "$APK_SHA" \
-            "$EXPECTED_CERT_SHA256" > dist/apk.json
+            "$APK_CERT" > dist/apk.json
           echo "size=$(du -h dist/glucovision.apk | cut -f1)" >> "$GITHUB_OUTPUT"
           echo "sha256=$APK_SHA" >> "$GITHUB_OUTPUT"
 
@@ -822,7 +807,7 @@ jobs:
           }
 
           ensure_release "$APK_VERSION_TAG" "$TITLE v$APP_VERSION" \
-            "APK immuable issu du commit $GITHUB_SHA." \
+            "APK immuable issu du commit $GITHUB_SHA. $APK_MIGRATION" \
             dist/glucovision.apk dist/glucovision.apk.sha256 dist/apk.json
           # Si le bloc précédent a réutilisé un APK déjà publié, la somme globale
           # doit suivre cet APK avant de créer la release OTA correspondante.
@@ -884,7 +869,7 @@ jobs:
 
           gh release edit "$APK_TAG" --repo "$REPO" \
             --title "$TITLE — APK v$APP_VERSION" \
-            --notes "Dernier APK vérifié : v$APP_VERSION, commit $GITHUB_SHA. La release immuable est ${APK_TAG}-v${APP_VERSION}."
+            --notes "Dernier APK vérifié v$APP_VERSION, commit $GITHUB_SHA. La release immuable est ${APK_TAG}-v${APP_VERSION}. $APK_MIGRATION"
           gh release edit "$OTA_TAG" --repo "$REPO" \
             --title "$TITLE — OTA v$APP_VERSION" \
             --notes "Dernier manifeste OTA : v$APP_VERSION, commit $GITHUB_SHA. Le zip est immuable dans ${OTA_VERSION_TAG}."

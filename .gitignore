@@ -3,3 +3,9 @@ www/
 android/
 dist/
 ios/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.dpapi
+keystore.properties
